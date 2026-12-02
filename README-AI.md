@@ -14,6 +14,39 @@ For Next.js behavior, read the version-matched bundled documentation under `node
 
 ---
 
+## AI PLANS — how an agent gets work done without reaching the app (2026-12-02)
+
+Cloud agent sessions usually cannot reach `knotable-props-mailer.vercel.app` (network policy) and must never hold the operator's password. Instead the agent **writes a plan**, the operator reviews it on **Plans** (`/plans`, admin-only) and taps **Run** with their password. Code: `scripts/lib/plan-core.mjs` (format, sealing, references), `src/lib/plans.ts` (catalog, review checks, run), `src/app/(dashboard)/plans/`.
+
+**Plan format** (JSON, `version: 1`):
+
+```json
+{
+  "version": 1,
+  "title": "Invite Veeral and Fernando",
+  "summary": "Optional context shown on the review page.",
+  "steps": [
+    { "action": "invite_users", "fields": { "emails": "veeral@lifex.vc, fernando@lifex.vc" }, "note": "Shown under the step" },
+    { "action": "save_draft", "fields": { "from": "Amol Sarva <a@sarva.co>", "subject": "…", "html": "…" } },
+    { "action": "test_send", "fields": { "id": "{{step2.id}}", "recipients": "a@sarva.co" } }
+  ]
+}
+```
+
+- Actions: every `/ai` action except sign-in/out (field names exactly as in `ACTION_SPECS`, `src/lib/ai/actions.ts`), plus plan-only admin actions `invite_users` (`emails`, `can_send`) and `set_user_access` (`email`, `role` admin|user, `can_send` yes|no). Multi-value fields (e.g. `list_id`) take a list; checkboxes take `true` or `"yes"`.
+- `{{stepN.path}}` inserts a value from an earlier step's result `data` (e.g. `{{step1.id}}` from `save_draft`/`duplicate`). A missing value fails the step instead of running it half-filled.
+- Running: once per exact text (SHA-256 digest; any edit is a new plan), as the signed-in admin, top to bottom, stopping at the first failure. Same server actions as the UI, so exact-count send approval, content digest and subject guards all apply. The run log is saved as `app_settings` `ai_plan_run:<digest>`; the operator copies it back to the agent with **Copy results for Claude**.
+
+**Delivery.** The repo is public, so plans are sealed (X25519 + HKDF-SHA256 + AES-256-GCM) to the app's key. The operator creates the key once on `/plans` (private half stays in `app_settings` `ai_plan_key`) and gives the agent the public half (`x25519:…`), which is committed as `plan-key.pub` on the `ai-plans` branch. To publish:
+
+```bash
+git worktree add ../ai-plans ai-plans   # or: git switch --orphan ai-plans in a fresh worktree
+node scripts/plan-seal.mjs plan.json --key-file ../ai-plans/plan-key.pub --dir ../ai-plans
+cd ../ai-plans && git add plans && git commit -m "Plan: <title>" && git push origin ai-plans
+```
+
+The operator taps **Check GitHub for new plans**. The index lists only file names; titles and contents are encrypted. `ai-plans` is never merged or deployed. Fallback with no key: the operator can paste plan JSON (sealed or plain) into **Paste a plan**. Optional env: `AI_PLAN_GITHUB_REPO`, `AI_PLAN_GITHUB_BRANCH`, `AI_PLAN_GITHUB_TOKEN` (only if the unauthenticated GitHub API rate limit is hit).
+
 ## AGENT FRONT DOOR — `/ai` (2026-09-29)
 
 A second, chrome-free interface for AI agents and browser-automation tools. Start at **`/ai`** (public catalog; also advertised by `/llms.txt` and a `ai-agent-interface` meta tag). Every page is script-free, server-rendered HTML with stable ids (`#result[data-ok]`, `#unsent[data-value]`, `#form-<action>`, `#<action>-<field>`, `#submit-<action>`, `dd[data-key=…]`), and the same page as JSON with `?format=json` or `Accept: application/json` (including the actions valid right now and their fields). Actions are form POSTs to `/ai/do/<action>` that call the **same server actions** as the human UI (so exact-count approval, content digest, and deliverability guards are identical); they 303 back with `?result=…&ok=1|0`, or return JSON when `format=json`. Cross-origin POSTs are rejected; sessions are the normal Supabase or bypass cookies (`/ai/login`). Pages: `/ai/status`, `/ai/campaigns[?status&q&limit]`, `/ai/campaigns/new`, `/ai/campaigns/{id}` (+`/log`, `/analytics`), `/ai/lists`, `/ai/lists/{id}[?q&status&page]`. Actions: login_password, login_bypass, logout, save_draft, duplicate, test_to_me, test_send, queue, send, pause, unqueue, edit, mark_sent, retry_failed, delete, list_upsert, list_import, member_suppress. User/permission admin stays human-only. Code: `src/app/ai/`, `src/lib/ai/`. A full sign-in → draft → queue → send → pause run takes ~3 s against `npm run dev:fake`.
