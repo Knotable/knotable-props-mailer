@@ -1,0 +1,31 @@
+name: Analytics Refresh
+
+# Keeps the Analytics page's saved per-campaign numbers warm so it shows current
+# figures instantly without a browser tab doing the work. Reads campaign data;
+# writes only app_settings `analytics_snapshot:*` rows. Scheduled runs only fire
+# from the default branch.
+on:
+  schedule:
+    # Every 15 minutes, offset from the SES Autopilot schedule.
+    - cron: "2-59/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analytics-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts
+      - env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/refresh-analytics.mjs --budget-seconds=300

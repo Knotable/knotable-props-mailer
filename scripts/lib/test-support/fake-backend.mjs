@@ -64,9 +64,17 @@ export function createFakeBackend({ now = () => Date.now(), lenient = false } = 
   const TERMINAL = ["succeeded", "failed", "dead", "canceled"];
   // Extra RPCs for running the Next.js app against this fake (lenient mode).
   const rpcHandlers = {
-    get_email_queue_analytics_metric: ({ p_email_id }) => [{
-      sent: tables.mail_queue.filter((row) => row.email_id === p_email_id && row.status === "succeeded").length,
-    }],
+    get_email_queue_analytics_metric: ({ p_email_id }) => {
+      const rows = tables.mail_queue.filter((row) => row.email_id === p_email_id);
+      const count = (...statuses) => rows.filter((row) => statuses.includes(row.status)).length;
+      return [{
+        sent: count("succeeded"),
+        failed: count("failed", "dead"),
+        pending: count("pending", "processing"),
+        canceled: count("canceled"),
+        list_ids: [...new Set(rows.map((row) => row.list_id).filter(Boolean))],
+      }];
+    },
     get_email_provider_analytics_metric: ({ p_email_id, p_event_type }) => {
       const events = tables.provider_events.filter((row) => row.email_id === p_email_id && row.event_type === p_event_type);
       const unique = new Set(events.map((row) => row.recipient ?? row.message_id));

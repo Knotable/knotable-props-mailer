@@ -146,6 +146,8 @@ States in the approval record: `approved` → `running` → (`waiting_quota` | `
 
 Updated 2026-09-30. The autopilot branch is merged (PR #39, #40) and the scheduled probe is running cleanly on `master` with the production secrets (`{"leaseLive":false,"active":[],"due":[]}`), but **no real campaign has gone through autopilot yet**. Remove an item once verified.
 
+- **Analytics refresh schedule (2026-12-02):** after merging, run **Actions → Analytics Refresh → Run workflow** once to fill every campaign's saved numbers; the 15-minute schedule keeps them warm. Account-wide open/click cards still count only database events, which stopped growing on 2026-10-19; per-campaign rows use SES CloudWatch.
+
 **Launch checklist for a very large send (e.g. `Amols202604`, ~185k), in priority order:**
 
 1. **Apply the storage migrations in the Supabase SQL editor, between sends, in this order:** `20260930_database_storage_stats.sql` (if not already), `20260930_delivery_ledger.sql`, `20260930_drop_redundant_queue_indexes.sql` (drops three strictly redundant `mail_queue` indexes). All are idempotent and were tested against a local Postgres 16 built from `schema.sql` plus every migration. The app and worker work without them, but the savings need them. **Also confirm the GitHub secret `SUPABASE_DB_CONNECTION` (pooler URL) is set:** the in-send `VACUUM` depends on it. **Supabase Pro is not required** with these in place: for 185k recipients on a ~150 MB database the projected peak is ≈327 MB of 500 MB (65%) with the cleanup, ≈544 MB (109%, would not fit) without it, and ≈1.6 MB is kept per campaign afterwards. Check `/email/storage` ("What if I send to 185,000") before pressing Send; if it says tight or over, stop and look at it rather than sending.
@@ -1427,7 +1429,14 @@ returning id, subject, status;
 
 Best UI path: `/email/analytics` for global summary, `/email/sends` for recent campaign history, and `/api/email/report?emailId=<uuid>` for one campaign.
 
-The campaign table is intentionally lazy. Initial render fetches only campaign identities. The client then refreshes one row at a time and one metric per request in this order: queue, delivered, opened, clicked, bounced, complained. Each complete row is cached in the current browser for 15 minutes and displays its age; **Update now** moves a row to the front of the single refresh queue. The admin-only route is `/api/email/analytics/<emailId>?metric=<metric>`. Install `supabase/migrations/20260904_lazy_campaign_analytics.sql` before relying on it, and validate one real campaign without mutations:
+**Server-saved campaign rows (2026-12-02).** The table no longer recomputes every campaign in each browser. Two `app_settings` rows per campaign, read in one query when the page renders:
+
+- `analytics_snapshot:<emailId>` — database metrics (queue accepted/pending/failed, unique bounced/complained, and delivered/opened/clicked for campaigns from before those stopped being stored). Each metric keeps its own refresh time and last error; a failed metric keeps its last good value and shows a warning icon instead of blanking the row, and the other metrics still refresh. Freshness by campaign: live sends 5 min, under 3 days 30 min, under 30 days 12 h, older 7 days.
+- `ses_stats:<emailId>` — SES CloudWatch totals written by the worker. Since 2026-10-19 the webhook no longer stores Delivery/Open/Click, so for newer campaigns these are the only delivered/opens/clicks figures; the table shows them with an **SES** / **SES total** tag (opens/clicks there count repeats, so no rate is shown). When present, the page does not query those three metrics from the database.
+
+Rules live in `scripts/lib/analytics-core.mjs` (shared by the app and scripts). The open page refreshes only stale metrics, live sends first; **Update now** forces a row. `.github/workflows/analytics-refresh.yml` runs `scripts/refresh-analytics.mjs` every 15 minutes so rows are warm before anyone opens the page (scheduled runs need `master`). Rows under 10 accepted are hidden as test sends behind a toggle. The summary cards are cached as `analytics_summary` and recomputed with `after()` when over 15 minutes old. Locally: `npm run dev:fake` seeds SES stats and a test send; `FAKE_ANALYTICS_TIMEOUT=bounced` shows the failed-metric state; `SUPABASE_URL=http://127.0.0.1:54329 SUPABASE_SERVICE_ROLE_KEY=service node scripts/refresh-analytics.mjs` exercises the refresher.
+
+The admin-only route `/api/email/analytics/<emailId>?metric=<metric>` recomputes one database metric, saves the merged snapshot and always returns it. It relies on `supabase/migrations/20260904_lazy_campaign_analytics.sql` (and the ledger-aware version in `20260930_delivery_ledger.sql`); validate one real campaign without mutations:
 
 ```bash
 npm run check:analytics

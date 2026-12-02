@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  CAMPAIGN_ANALYTICS_METRICS,
-  emptyCampaignAnalyticsSnapshot,
-  isCampaignAnalyticsFresh,
-  metricRate,
-} from "./lazyAnalytics";
+import { CAMPAIGN_ANALYTICS_METRICS, metricRate } from "./lazyAnalytics";
 
 describe("lazy campaign analytics", () => {
   it("refreshes one bounded metric sequence per campaign", () => {
@@ -18,12 +13,6 @@ describe("lazy campaign analytics", () => {
       "bounced",
       "complained",
     ]);
-  });
-
-  it("uses a transparent fifteen-minute browser cache", () => {
-    const snapshot = emptyCampaignAnalyticsSnapshot("2026-09-04T12:00:00.000Z");
-    expect(isCampaignAnalyticsFresh(snapshot, new Date("2026-09-04T12:14:59.000Z").getTime())).toBe(true);
-    expect(isCampaignAnalyticsFresh(snapshot, new Date("2026-09-04T12:15:00.000Z").getTime())).toBe(false);
   });
 
   it("does not invent rates without an accepted denominator", () => {
