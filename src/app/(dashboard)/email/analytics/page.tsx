@@ -8,9 +8,9 @@ import {
   setDailySendLimit,
   setSesMaxSendRatePerSecond,
 } from "@/lib/appSettings";
-import { isoDaysAgo } from "@/lib/dateWindows";
+import { getAnalyticsSummary } from "@/lib/analyticsSummary";
+import { getCampaignAnalytics } from "@/lib/analyticsSnapshots";
 import { DataFreshness } from "@/components/data-freshness";
-import { getFlaggedEventActivity } from "@/lib/eventActivity";
 import {
   CampaignAnalyticsList,
   type CampaignAnalyticsSeed,
@@ -46,105 +46,29 @@ export default async function AnalyticsPage() {
   const dailySendLimit = await getDailySendLimit();
   const sesMaxSendRatePerSecond = await getSesMaxSendRatePerSecond();
 
-  // ── Delivery totals — COUNT queries at DB level, not full table scans ────────
-  const last7Date = isoDaysAgo(7).slice(0, 10);
-  const last7Timestamp = isoDaysAgo(7);
-  const [
-    { count: sentAllTime },
-    { count: sentLast7Days },
-    { count: failedAllTime },
-    { count: failedLast7Days },
-    { count: totalPending },
-  ] = await Promise.all([
-    supabase
-      .from("mail_queue")
-      .select("id", { count: "exact", head: true })
-      .eq("status", "succeeded"),
-    supabase
-      .from("mail_queue")
-      .select("id", { count: "exact", head: true })
-      .eq("status", "succeeded")
-      .gte("send_date", last7Date),
-    supabase
-      .from("mail_queue")
-      .select("id", { count: "exact", head: true })
-      .in("status", ["failed", "dead"]),
-    supabase
-      .from("mail_queue")
-      .select("id", { count: "exact", head: true })
-      .in("status", ["failed", "dead"])
-      .gte("updated_at", last7Timestamp),
-    supabase
-      .from("mail_queue")
-      .select("id", { count: "exact", head: true })
-      .in("status", ["pending", "processing"]),
-  ]);
-
-  const delivered = sentAllTime ?? 0;
-  const deliveredLast7Days = sentLast7Days ?? 0;
-  const failed = failedAllTime ?? 0;
-  const recentFailed = failedLast7Days ?? 0;
-  const pending = totalPending ?? 0;
+  // The all-time counts scan large tables, so they come from a saved summary
+  // that is recomputed after the response when older than 15 minutes.
+  const summary = await getAnalyticsSummary();
+  const {
+    sentAllTime: delivered,
+    sentLast7Days: deliveredLast7Days,
+    failedAllTime: failed,
+    failedLast7Days: recentFailed,
+    pending,
+    opensLast7Days: recentOpens,
+    clicksLast7Days: recentClicks,
+    bouncesLast7Days: recentBounces,
+    opensAllTime: allTimeOpens,
+    clicksAllTime: allTimeClicks,
+    bouncesAllTime: allTimeBounces,
+  } = summary;
   const totalAttempted = delivered + failed;
   const deliveryRate =
     totalAttempted > 0 ? Math.round((delivered / totalAttempted) * 100) : null;
+  const hasSnsEvents = summary.eventsAllTime > 0;
 
-  // ── Engagement totals — matching last-7-days and all-time buckets ───────────
-  const [
-    { count: opensLast7Days },
-    { count: clicksLast7Days },
-    { count: bouncesLast7Days },
-    { count: opensAllTime },
-    { count: clicksAllTime },
-    { count: bouncesAllTime },
-    { count: sesEventsAllTime },
-  ] = await Promise.all([
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "opened")
-      .gte("received_at", last7Timestamp),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "clicked")
-      .gte("received_at", last7Timestamp),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "bounced")
-      .gte("received_at", last7Timestamp),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "opened"),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "clicked"),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("event_type", "bounced"),
-    supabase
-      .from("provider_events")
-      .select("id", { count: "exact", head: true })
-      .eq("provider", "ses"),
-  ]);
-
-  // Opens are flagged on each campaign's delivery ledger rather than stored as
-  // rows; the per-day counter table keeps the account-wide totals.
-  const flagged = await getFlaggedEventActivity(supabase, last7Timestamp);
-  const recentOpens = (opensLast7Days ?? 0) + (flagged.recentByType.opened ?? 0);
-  const recentClicks = clicksLast7Days ?? 0;
-  const recentBounces = bouncesLast7Days ?? 0;
-  const allTimeOpens = (opensAllTime ?? 0) + (flagged.totalByType.opened ?? 0);
-  const allTimeClicks = clicksAllTime ?? 0;
-  const allTimeBounces = bouncesAllTime ?? 0;
-  const hasSnsEvents = (sesEventsAllTime ?? 0) + flagged.total > 0;
-
-  // Campaign identities render immediately. A client-side queue refreshes one
-  // campaign metric at a time and reuses timestamped browser-cached results.
+  // Campaign identities, their saved database snapshots and SES CloudWatch
+  // totals render at once; the client refreshes only metrics past their window.
   const { data: recentEmails } = await supabase
     .from("emails")
     .select("id, subject, status, created_at")
@@ -161,8 +85,15 @@ export default async function AnalyticsPage() {
     subject: email.subject,
     status: email.status,
     createdAt: email.created_at,
+    snapshot: null,
+    sesStats: null,
   }));
-  const generatedAt = new Date().toISOString();
+  const { snapshots, sesStats } = await getCampaignAnalytics(campaigns.map((campaign) => campaign.emailId));
+  for (const campaign of campaigns) {
+    campaign.snapshot = snapshots.get(campaign.emailId) ?? null;
+    campaign.sesStats = sesStats.get(campaign.emailId) ?? null;
+  }
+  const generatedAt = summary.computedAt;
 
   return (
     <div className="space-y-8">
@@ -174,7 +105,7 @@ export default async function AnalyticsPage() {
         </div>
         <p className="mt-1 max-w-3xl text-sm text-slate-500">
           Queue acceptance, provider confirmations, and engagement for recent campaigns. Counts are
-          generated server-side so the mobile view and desktop table use the same source.
+          computed and saved server-side, so every device sees the same numbers without waiting.
         </p>
         {!hasSnsEvents && (
           <p className="mt-1 text-sm text-amber-600">
@@ -279,8 +210,8 @@ export default async function AnalyticsPage() {
         />
         <ConfidenceItem
           label="Campaign rows"
-          value="Lazy, one at a time"
-          detail="Rows reuse a timestamped 15-minute browser cache and refresh sequentially while this page remains open."
+          value="Saved server-side"
+          detail="Each row shows when it was measured. A metric that fails keeps its last good value and is flagged instead of going blank."
           tone="green"
         />
       </section>

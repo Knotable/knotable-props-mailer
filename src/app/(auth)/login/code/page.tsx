@@ -30,6 +30,10 @@ export default async function LoginCodePage({ searchParams }: LoginCodePageProps
       ? "Enter your email address first."
       : rateLimitMatch
       ? `Too many sign-in code attempts. Try again in ${rateLimitMatch[1]} seconds.`
+      : error === "email-rate"
+      ? "We already sent a few codes to this address. Check your inbox (and spam), or try again in 10 minutes."
+      : error === "mailer-quota"
+      ? "Our sign-in email service has hit its hourly limit. Sign in with your password, ask an admin for an invite, or try again in an hour."
       : error === "account-not-found"
       ? "No account exists for that email yet. Create an account first."
       : error === "send-code"

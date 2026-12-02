@@ -75,6 +75,25 @@ for (const row of backend.tables.mail_queue.filter((candidate) => candidate.emai
   Object.assign(row, { status: "succeeded", ses_message_id: `ses-${row.id}` });
 }
 
+// Analytics demo data: bounce/complaint rows are still stored per recipient;
+// delivered/opens/clicks come from the worker's SES CloudWatch totals.
+const finishedRows = backend.tables.mail_queue.filter((row) => row.email_id === finished.id);
+backend.tables.provider_events.push({
+  id: crypto.randomUUID(), provider: "ses", email_id: finished.id, event_type: "bounced",
+  recipient: finishedRows[0].payload.to, message_id: finishedRows[0].ses_message_id, received_at: new Date().toISOString(),
+});
+backend.tables.app_settings.push({
+  key: `ses_stats:${finished.id}`,
+  value: { emailId: finished.id, at: new Date().toISOString(), series: 6, sent: 30, delivered: 29, opened: 41, clicked: 7, bounced: 1, complained: 0 },
+});
+const testSend = campaign("TEST: September recap", "sent", 1);
+for (const row of backend.tables.mail_queue.filter((candidate) => candidate.email_id === testSend.id)) {
+  Object.assign(row, { status: "succeeded", ses_message_id: `ses-${row.id}` });
+}
+// FAKE_ANALYTICS_TIMEOUT=bounced makes that metric time out (57014) to show the
+// "failed; last value kept" state.
+backend.failures.metricTimeout = process.env.FAKE_ANALYTICS_TIMEOUT || null;
+
 const url = await backend.start(port);
 const hmacKey = crypto.randomBytes(32).toString("hex");
 const passwordSha = crypto.createHash("sha256").update(bypassPassword).digest("hex");

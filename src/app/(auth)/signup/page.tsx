@@ -20,6 +20,10 @@ export default async function SignupPage({ searchParams }: SignupPageProps) {
       ? "Enter your email address first."
       : rateLimitMatch
         ? `Too many account requests. Try again in ${rateLimitMatch[1]} seconds.`
+        : error === "email-rate"
+          ? "We already sent a few codes to this address. Check your inbox (and spam), or try again in 10 minutes."
+          : error === "mailer-quota"
+            ? "Our sign-in email service has hit its hourly limit. Ask an admin to send you an invite from the Users page, or try again in an hour."
         : error === "send-code"
           ? "We couldn't send the account code. Check the address and try again."
           : null;

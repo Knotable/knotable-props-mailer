@@ -1,4 +1,3 @@
-export const CAMPAIGN_ANALYTICS_CACHE_TTL_MS = 15 * 60 * 1_000;
 export const CAMPAIGN_ANALYTICS_METRICS = [
   "queue",
   "delivered",
@@ -10,7 +9,12 @@ export const CAMPAIGN_ANALYTICS_METRICS = [
 
 export type CampaignAnalyticsMetric = (typeof CAMPAIGN_ANALYTICS_METRICS)[number];
 
+/**
+ * Persisted per campaign in app_settings (`analytics_snapshot:<emailId>`); see
+ * scripts/lib/analytics-core.mjs for the merge and freshness rules.
+ */
 export type CampaignAnalyticsSnapshot = {
+  emailId: string | null;
   sent: number | null;
   failed: number | null;
   pending: number | null;
@@ -22,34 +26,24 @@ export type CampaignAnalyticsSnapshot = {
   complained: number | null;
   listName: string | null;
   lastActivityAt: string | null;
-  refreshedAt: string;
+  /** Last time any metric was successfully refreshed. */
+  refreshedAt: string | null;
+  metricAt: Partial<Record<CampaignAnalyticsMetric, string>>;
+  metricErrors: Partial<Record<CampaignAnalyticsMetric, { message: string; at: string }>>;
 };
 
-export function emptyCampaignAnalyticsSnapshot(now = new Date().toISOString()): CampaignAnalyticsSnapshot {
-  return {
-    sent: null,
-    failed: null,
-    pending: null,
-    canceled: null,
-    delivered: null,
-    opened: null,
-    clicked: null,
-    bounced: null,
-    complained: null,
-    listName: null,
-    lastActivityAt: null,
-    refreshedAt: now,
-  };
-}
-
-export function isCampaignAnalyticsFresh(
-  snapshot: CampaignAnalyticsSnapshot,
-  now = Date.now(),
-  ttlMs = CAMPAIGN_ANALYTICS_CACHE_TTL_MS,
-) {
-  const refreshedAt = new Date(snapshot.refreshedAt).getTime();
-  return Number.isFinite(refreshedAt) && now - refreshedAt < ttlMs;
-}
+/** SES CloudWatch totals the worker writes to app_settings `ses_stats:<emailId>`. */
+export type SesCampaignStats = {
+  at?: string;
+  error?: string;
+  series?: number;
+  sent?: number;
+  delivered?: number;
+  opened?: number;
+  clicked?: number;
+  bounced?: number;
+  complained?: number;
+};
 
 export function metricRate(numerator: number | null, denominator: number | null) {
   if (numerator === null || denominator === null || denominator <= 0) return null;

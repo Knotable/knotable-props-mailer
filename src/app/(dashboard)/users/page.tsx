@@ -1,9 +1,18 @@
 import { requireAdminAuthContext } from "@/lib/authAccess";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
-import { updateUserAccessAction } from "./actions";
+import { inviteUsersAction, updateUserAccessAction } from "./actions";
 
-export default async function UsersPage() {
+type UsersPageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+};
+
+const pickParam = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] ?? "" : value ?? "");
+
+export default async function UsersPage({ searchParams }: UsersPageProps) {
   await requireAdminAuthContext();
+  const params = (await searchParams) ?? {};
+  const invited = pickParam(params.invited);
+  const inviteError = pickParam(params.inviteError);
   const supabase = getSupabaseAdmin();
   const { data: profiles } = await supabase
     .from("profiles")
@@ -19,6 +28,41 @@ export default async function UsersPage() {
           New accounts can draft and review shared mail by default. Enable sending only for trusted accounts.
         </p>
       </header>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h3 className="text-sm font-semibold text-slate-800">Invite people</h3>
+        <p className="mt-1 text-xs text-slate-500">
+          Creates each account if needed and emails a one-time sign-in link and code from the app&apos;s SES sender.
+          Inviting someone who already has an account sends them a fresh sign-in email.
+        </p>
+        {invited ? (
+          <p className="mt-3 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+            Invite sent to {invited}.
+          </p>
+        ) : null}
+        {inviteError ? (
+          <p className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{inviteError}</p>
+        ) : null}
+        <form action={inviteUsersAction} className="mt-3 flex flex-wrap items-end gap-3">
+          <label className="min-w-64 flex-1 text-sm font-medium text-slate-700">
+            Email addresses
+            <input
+              name="emails"
+              required
+              placeholder="name@lifex.vc, other@lifex.vc"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="inline-flex items-center gap-2 pb-2 text-sm text-slate-600">
+            <input name="canSend" type="checkbox" className="h-4 w-4 rounded border-slate-300" />
+            Allow sending
+          </label>
+          <button className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700">
+            Send invites
+          </button>
+        </form>
+      </section>
+
       <table className="w-full table-auto text-left text-sm">
         <thead>
           <tr className="text-xs uppercase tracking-wide text-slate-500">

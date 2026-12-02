@@ -53,6 +53,15 @@ pixel, each a database read or write, and failed writes added `error_logs` rows.
     prorated hourly (first 10 free) plus $0.01 per 1,000 metrics read: cents
     per campaign.
 
+## SIGN-IN EMAIL VIA SES + USER INVITES (2026-12-02)
+
+Supabase Auth's built-in mailer allows only a few emails per hour for the whole project. Once spent, every signup/code request failed with a bare 429 that the app showed as "Too many account requests. Try again in 60 seconds" (60 was just the fallback; waiting never helped). Signup, login codes and invites now go through the app's SES SMTP sender instead (`src/lib/authEmail.ts`): `auth.admin.createUser` (email pre-confirmed) + `auth.admin.generateLink({ type: "magiclink" })` issue the one-time code and token without Supabase sending anything, and `sendEmail` delivers it. If SES SMTP env vars are missing, signup/login fall back to Supabase's mailer, and a quota 429 now says so plainly (`mailer-quota`). Limits: 6 requests per IP per 5 min (existing) plus 3 per address per 10 min. Sender: `AUTH_EMAIL_FROM`, else `SES_NOTIFY_FROM`, else the newest campaign's From.
+
+- **Invites:** Users page → **Invite people** (comma/newline list, optional "Allow sending"). Creates missing accounts and emails a link and a 6-digit code; re-inviting an existing account sends a fresh sign-in email. Audited as `user.invite`. Human-only, like the rest of user admin.
+- Emailed links open `/login/link` (a button page), not `/loginWithToken` directly, so mail scanners that prefetch links cannot spend the single-use token. The link carries Supabase's `verification_type` (an account left unconfirmed by an earlier signup attempt gets a `signup` token).
+- `verifyLoginCode` tries OTP types `email`, then `magiclink`, then `signup`.
+- Still recommended: Supabase Dashboard → Authentication → SMTP Settings → use the SES SMTP credentials, so password-reset emails (still sent by Supabase) are not capped either.
+
 ## EMAIL TEMPLATES (2026-10-18)
 
 Templates tab at `/email/templates` (list, create, edit, delete, live preview) and a
@@ -145,6 +154,8 @@ States in the approval record: `approved` → `running` → (`waiting_quota` | `
 ### PARKED — needs a human or new permissions
 
 Updated 2026-09-30. The autopilot branch is merged (PR #39, #40) and the scheduled probe is running cleanly on `master` with the production secrets (`{"leaseLive":false,"active":[],"due":[]}`), but **no real campaign has gone through autopilot yet**. Remove an item once verified.
+
+- **Analytics refresh schedule (2026-12-02):** after merging, run **Actions → Analytics Refresh → Run workflow** once to fill every campaign's saved numbers; the 15-minute schedule keeps them warm. Account-wide open/click cards still count only database events, which stopped growing on 2026-10-19; per-campaign rows use SES CloudWatch.
 
 **Launch checklist for a very large send (e.g. `Amols202604`, ~185k), in priority order:**
 
@@ -1427,7 +1438,14 @@ returning id, subject, status;
 
 Best UI path: `/email/analytics` for global summary, `/email/sends` for recent campaign history, and `/api/email/report?emailId=<uuid>` for one campaign.
 
-The campaign table is intentionally lazy. Initial render fetches only campaign identities. The client then refreshes one row at a time and one metric per request in this order: queue, delivered, opened, clicked, bounced, complained. Each complete row is cached in the current browser for 15 minutes and displays its age; **Update now** moves a row to the front of the single refresh queue. The admin-only route is `/api/email/analytics/<emailId>?metric=<metric>`. Install `supabase/migrations/20260904_lazy_campaign_analytics.sql` before relying on it, and validate one real campaign without mutations:
+**Server-saved campaign rows (2026-12-02).** The table no longer recomputes every campaign in each browser. Two `app_settings` rows per campaign, read in one query when the page renders:
+
+- `analytics_snapshot:<emailId>` — database metrics (queue accepted/pending/failed, unique bounced/complained, and delivered/opened/clicked for campaigns from before those stopped being stored). Each metric keeps its own refresh time and last error; a failed metric keeps its last good value and shows a warning icon instead of blanking the row, and the other metrics still refresh. Freshness by campaign: live sends 5 min, under 3 days 30 min, under 30 days 12 h, older 7 days.
+- `ses_stats:<emailId>` — SES CloudWatch totals written by the worker. Since 2026-10-19 the webhook no longer stores Delivery/Open/Click, so for newer campaigns these are the only delivered/opens/clicks figures; the table shows them with an **SES** / **SES total** tag (opens/clicks there count repeats, so no rate is shown). When present, the page does not query those three metrics from the database.
+
+Rules live in `scripts/lib/analytics-core.mjs` (shared by the app and scripts). The open page refreshes only stale metrics, live sends first; **Update now** forces a row. `.github/workflows/analytics-refresh.yml` runs `scripts/refresh-analytics.mjs` every 15 minutes so rows are warm before anyone opens the page (scheduled runs need `master`). Rows under 10 accepted are hidden as test sends behind a toggle. The summary cards are cached as `analytics_summary` and recomputed with `after()` when over 15 minutes old. Locally: `npm run dev:fake` seeds SES stats and a test send; `FAKE_ANALYTICS_TIMEOUT=bounced` shows the failed-metric state; `SUPABASE_URL=http://127.0.0.1:54329 SUPABASE_SERVICE_ROLE_KEY=service node scripts/refresh-analytics.mjs` exercises the refresher.
+
+The admin-only route `/api/email/analytics/<emailId>?metric=<metric>` recomputes one database metric, saves the merged snapshot and always returns it. It relies on `supabase/migrations/20260904_lazy_campaign_analytics.sql` (and the ledger-aware version in `20260930_delivery_ledger.sql`); validate one real campaign without mutations:
 
 ```bash
 npm run check:analytics
