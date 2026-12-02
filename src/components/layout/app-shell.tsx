@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   UserCircle,
   Users,
+  Workflow,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import Link, { useLinkStatus } from "next/link";
@@ -35,6 +36,7 @@ const navIconByHref: Record<string, LucideIcon> = {
   "/lists": List,
   "/account": UserCircle,
   "/users": Users,
+  "/plans": Workflow,
 };
 
 function NavLinkPendingState() {
@@ -191,7 +193,7 @@ export const AppShell = ({
 }: AppShellProps) => {
   const pathname = usePathname();
   const navItems = dashboardNav.filter((item) =>
-    (item.href !== "/users" || canManageUsers)
+    ((item.href !== "/users" && item.href !== "/plans") || canManageUsers)
     && (item.href !== "/email/aws-native" || (canSend && awsNativeEnabled)),
   );
 

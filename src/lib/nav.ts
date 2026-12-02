@@ -60,4 +60,9 @@ export const dashboardNav: NavItem[] = [
     href: "/users",
     description: "Admin access",
   },
+  {
+    label: "Plans",
+    href: "/plans",
+    description: "Run Claude's instructions",
+  },
 ];

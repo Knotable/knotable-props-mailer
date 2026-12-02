@@ -63,21 +63,22 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
         </form>
       </section>
 
-      <table className="w-full table-auto text-left text-sm">
+      <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] table-auto text-left text-sm">
         <thead>
           <tr className="text-xs uppercase tracking-wide text-slate-500">
             <th className="pb-2">Email</th>
             <th className="pb-2">Role</th>
             <th className="pb-2">Can send</th>
             <th className="pb-2">Created</th>
-            <th className="pb-2 text-right">Action</th>
+            <th className="whitespace-nowrap pb-2 text-right">Action</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {profiles?.length ? (
             profiles.map((user) => (
               <tr key={user.id}>
-                <td className="py-3 font-medium text-slate-800">{user.email}</td>
+                <td className="break-all py-3 pr-3 font-medium text-slate-800">{user.email}</td>
                 <td className="py-3 text-slate-500">
                   <form id={`user-access-${user.id}`} action={updateUserAccessAction}>
                     <input type="hidden" name="id" value={user.id} />
@@ -107,7 +108,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
                 <td className="py-3 text-right">
                   <button
                     form={`user-access-${user.id}`}
-                    className="rounded-md bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-700"
+                    className="whitespace-nowrap rounded-md bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-700"
                   >
                     Save
                   </button>
@@ -123,6 +124,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
           )}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
