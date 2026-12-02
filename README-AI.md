@@ -53,6 +53,15 @@ pixel, each a database read or write, and failed writes added `error_logs` rows.
     prorated hourly (first 10 free) plus $0.01 per 1,000 metrics read: cents
     per campaign.
 
+## SIGN-IN EMAIL VIA SES + USER INVITES (2026-12-02)
+
+Supabase Auth's built-in mailer allows only a few emails per hour for the whole project. Once spent, every signup/code request failed with a bare 429 that the app showed as "Too many account requests. Try again in 60 seconds" (60 was just the fallback; waiting never helped). Signup, login codes and invites now go through the app's SES SMTP sender instead (`src/lib/authEmail.ts`): `auth.admin.createUser` (email pre-confirmed) + `auth.admin.generateLink({ type: "magiclink" })` issue the one-time code and token without Supabase sending anything, and `sendEmail` delivers it. If SES SMTP env vars are missing, signup/login fall back to Supabase's mailer, and a quota 429 now says so plainly (`mailer-quota`). Limits: 6 requests per IP per 5 min (existing) plus 3 per address per 10 min. Sender: `AUTH_EMAIL_FROM`, else `SES_NOTIFY_FROM`, else the newest campaign's From.
+
+- **Invites:** Users page → **Invite people** (comma/newline list, optional "Allow sending"). Creates missing accounts and emails a link and a 6-digit code; re-inviting an existing account sends a fresh sign-in email. Audited as `user.invite`. Human-only, like the rest of user admin.
+- Emailed links open `/login/link` (a button page), not `/loginWithToken` directly, so mail scanners that prefetch links cannot spend the single-use token. The link carries Supabase's `verification_type` (an account left unconfirmed by an earlier signup attempt gets a `signup` token).
+- `verifyLoginCode` tries OTP types `email`, then `magiclink`, then `signup`.
+- Still recommended: Supabase Dashboard → Authentication → SMTP Settings → use the SES SMTP credentials, so password-reset emails (still sent by Supabase) are not capped either.
+
 ## EMAIL TEMPLATES (2026-10-18)
 
 Templates tab at `/email/templates` (list, create, edit, delete, live preview) and a

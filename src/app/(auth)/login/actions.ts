@@ -15,6 +15,7 @@ import { logError } from "@/lib/logger";
 import { checkRateLimitSync as checkRateLimit } from "@/lib/rateLimit";
 import { createServerSupabaseClient } from "@/lib/supabaseServer";
 import { env } from "@/lib/env";
+import { AuthAccountNotFoundError, canSendAuthEmailViaSes, sendAuthEmail, type AuthEmailKind } from "@/lib/authEmail";
 
 const normalizeEmail = (value: FormDataEntryValue | null) =>
   String(value ?? "").trim().toLowerCase();
@@ -44,6 +45,34 @@ async function logAuthTrace(
 
 const appUrl = (path: string) => `${env.appBaseUrl.replace(/\/$/, "")}${path}`;
 
+/**
+ * Deliver a sign-in/signup code through SES when it is configured (see
+ * src/lib/authEmail.ts). Returns null when SES is not configured so the caller
+ * falls back to Supabase's mailer, otherwise the outcome.
+ */
+async function sendCodeViaSes(
+  email: string,
+  kind: Exclude<AuthEmailKind, "invite">,
+  correlationId: string,
+  meta: { ip: string; userAgent: string },
+): Promise<"sent" | "not-found" | "email-rate" | "failed" | null> {
+  if (!canSendAuthEmailViaSes()) return null;
+  // Per-address limit on top of the per-IP one: SES will mail any address typed in.
+  if (!checkRateLimit(`auth-email:${email}`, 3, 10 * 60 * 1000).allowed) return "email-rate";
+  try {
+    await sendAuthEmail(email, kind);
+    return "sent";
+  } catch (error) {
+    if (error instanceof AuthAccountNotFoundError) return "not-found";
+    await logAuthTrace(correlationId, `${kind === "signup" ? "Signup" : "Login"} code SES send failed`, {
+      email,
+      ...meta,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    return "failed";
+  }
+}
+
 export async function sendLoginCode(formData: FormData) {
   const correlationId = randomUUID();
   const { ip, userAgent } = await getRequestMeta();
@@ -70,6 +99,19 @@ export async function sendLoginCode(formData: FormData) {
   }
 
   await logAuthTrace(correlationId, "Login code request started", { email, ip, userAgent });
+  const viaSes = await sendCodeViaSes(email, "login", correlationId, { ip, userAgent });
+  if (viaSes) {
+    const query = `email=${encodeURIComponent(email)}&trace=${encodeURIComponent(correlationId)}`;
+    if (viaSes === "sent") {
+      await logAuthTrace(correlationId, "Login code sent via SES", { email, ip, userAgent });
+      redirect(`/login/code?${query}&sent=1`);
+    }
+    redirect(
+      `/login/code?${query}&error=${
+        viaSes === "not-found" ? "account-not-found" : viaSes === "email-rate" ? "email-rate" : "send-code"
+      }`,
+    );
+  }
   const supabase = await createServerSupabaseClient();
   const { error } = await supabase.auth.signInWithOtp({
     email,
@@ -99,7 +141,7 @@ export async function sendLoginCode(formData: FormData) {
     if (isRateLimit) {
       redirect(
         `/login/code?email=${encodeURIComponent(email)}&trace=${encodeURIComponent(correlationId)}&error=${encodeURIComponent(
-          `rate:${retrySeconds ?? 60}`,
+          retrySeconds === null ? "mailer-quota" : `rate:${retrySeconds}`,
         )}`,
       );
     }
@@ -201,6 +243,15 @@ export async function sendSignupCode(formData: FormData) {
   }
 
   await logAuthTrace(correlationId, "Signup code request started", { email, ip, userAgent });
+  const viaSes = await sendCodeViaSes(email, "signup", correlationId, { ip, userAgent });
+  if (viaSes) {
+    const query = `email=${encodeURIComponent(email)}&trace=${encodeURIComponent(correlationId)}`;
+    if (viaSes === "sent") {
+      await logAuthTrace(correlationId, "Signup code sent via SES", { email, ip, userAgent });
+      redirect(`/login/code?${query}&sent=1&signup=1`);
+    }
+    redirect(`/signup?${query}&error=${viaSes === "email-rate" ? "email-rate" : "send-code"}`);
+  }
   const supabase = await createServerSupabaseClient();
   const { error } = await supabase.auth.signInWithOtp({
     email,
@@ -225,9 +276,11 @@ export async function sendSignupCode(formData: FormData) {
     });
 
     if (isRateLimit) {
+      // Without "after N seconds" this is Supabase's project-wide email quota
+      // (a few per hour), not a per-person cooldown; waiting a minute won't help.
       redirect(
         `/signup?email=${encodeURIComponent(email)}&trace=${encodeURIComponent(correlationId)}&error=${encodeURIComponent(
-          `rate:${retrySeconds ?? 60}`,
+          retrySeconds === null ? "mailer-quota" : `rate:${retrySeconds}`,
         )}`,
       );
     }
@@ -266,11 +319,14 @@ export async function verifyLoginCode(formData: FormData) {
     tokenLength: token.length,
   });
   const supabase = await createServerSupabaseClient();
-  const { data, error } = await supabase.auth.verifyOtp({
-    email,
-    token,
-    type: "email",
-  });
+  let { data, error } = await supabase.auth.verifyOtp({ email, token, type: "email" });
+  // Codes the app issues via auth.admin.generateLink are magic-link OTPs, or
+  // signup OTPs for an account an earlier attempt left unconfirmed.
+  for (const type of ["magiclink", "signup"] as const) {
+    if (!error) break;
+    const retry = await supabase.auth.verifyOtp({ email, token, type });
+    if (!retry.error) ({ data, error } = retry);
+  }
 
   if (error) {
     await logAuthTrace(correlationId, "Login code verify failed", {
