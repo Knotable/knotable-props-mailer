@@ -775,7 +775,11 @@ function buildDeliverable(email, compiled, items) {
       const itemCompiled = subject === email.subject
         ? compiled
         : compileTemplate({ subject, html: payload.html ?? email.html, text: payload.text ?? email.text, appBaseUrl: pixelBaseUrl });
-      deliverable.push({ item, payload, compiled: itemCompiled, data: recipientData(payload, item.id) });
+      const data = recipientData(payload, item.id);
+      // Render now so one recipient with an unresolved merge tag is parked
+      // alone instead of failing the whole SES batch.
+      itemCompiled.replacementData(data);
+      deliverable.push({ item, payload, compiled: itemCompiled, data });
     } catch (error) {
       invalid.push({ id: item.id, outcome: "dead", ses_message_id: null, last_error: error instanceof Error ? error.message : String(error) });
     }
@@ -918,6 +922,7 @@ async function prepareQueue(record, email) {
     }
   };
 
+  let senderCopySample;
   for (const listId of listIds) {
     let lastEmail = null;
     for (;;) {
@@ -937,6 +942,7 @@ async function prepareQueue(record, email) {
           rows = rows.filter((row) => !done.has(row.payload.to));
         }
       }
+      if (!senderCopySample && rows.length) senderCopySample = rows[0].payload;
       await upsertRows(rows);
       prepared += rows.length;
       if (Date.now() - lastBeat > 5_000) {
@@ -958,7 +964,7 @@ async function prepareQueue(record, email) {
   if (senderEmail && !isBlockedRecipient(senderEmail)) {
     const copyDone = checkAccepted ? await acceptedAmong(emailId, [senderEmail]) : new Set();
     if (copyDone.size) skippedAccepted += 1;
-    else await upsertRows([buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel })]);
+    else await upsertRows([buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel, sample: senderCopySample })]);
   }
   if (skippedAccepted) {
     console.log(`campaign ${emailId}: skipped ${skippedAccepted} recipients SES already accepted for this campaign`);

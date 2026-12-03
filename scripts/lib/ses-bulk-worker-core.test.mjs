@@ -25,6 +25,13 @@ describe("SES bulk worker core", () => {
     expect(data).toMatchObject({ s0: "Ada", h0: "Ada Lovelace", h1: "queue-123", t0: "a@example.com" });
   });
 
+  it("renders multi-line merge values like the app preview", () => {
+    const template = compileTemplate({ subject: "{{subject}}", html: "<p>{{body}}</p>", text: "{{body}}" });
+    const data = template.replacementData(recipientData({ to: "a@example.com", merge: { body: "Hi <Ada>,\n\n\nAmol", subject: "Dec 10\ncall" } }, "q1"));
+    expect(data).toEqual({ s0: "Dec 10 call", h0: "Hi &lt;Ada&gt;,<br>\n<br>\nAmol", t0: "Hi <Ada>,\n\nAmol" });
+    expect(() => template.replacementData(recipientData({ to: "b@example.com", merge: {} }, "q2"))).toThrow(/Unresolved merge tag: subject/);
+  });
+
   it("omits the Vercel tracking pixel for the AWS-native execution plane", () => {
     const template = compileTemplate({
       subject: "Hello {{firstName | friend}}",

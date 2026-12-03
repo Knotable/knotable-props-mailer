@@ -32,6 +32,12 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  experimental: {
+    // Plans and the Composer post whole mail-merge CSVs (thousands of
+    // personalized rows) through server actions; the 1 MB default is too small.
+    // Vercel's own request cap is 4.5 MB.
+    serverActions: { bodySizeLimit: "4mb" },
+  },
   typescript: {
     // Pre-existing TS errors in logger/cookie utils don't affect runtime behaviour
     ignoreBuildErrors: true,

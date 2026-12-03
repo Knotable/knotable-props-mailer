@@ -9,6 +9,7 @@ import {
   cancelEmailAction,
   deleteEmailAction,
   editQueuedEmailAction,
+  importOneTimeAudienceAction,
   markCampaignSentAction,
   pauseQueuedEmailAction,
   prepareInCloudAction,
@@ -24,6 +25,9 @@ import { templateFromCampaign } from "@/app/(dashboard)/email/templates/actions"
 import { replaceCampaignLinkAction } from "@/app/(dashboard)/email/link-fix-actions";
 import { importMembersAction, suppressListMemberAction, suppressListTargetsAction, upsertListAction } from "@/app/(dashboard)/lists/actions";
 import { bypassLogin, signInWithPassword, signOutAction } from "@/app/(auth)/login/actions";
+import { missingMergeValues, parseOneTimeAudienceCsv } from "@/lib/client/oneTimeAudience";
+import { buildRecipientPersonalization, personalizeSubject } from "@/lib/personalization";
+import { subjectPlaceholderTerms } from "@/lib/subjectReadiness";
 
 export type ActionResult = { ok: boolean; message: string; next?: string; data?: Record<string, unknown> };
 type Handler = (input: FormData) => Promise<ActionResult>;
@@ -97,6 +101,35 @@ async function queueToLists(emailId: string, listIds: string[], confirmRecent: b
     return { ok: true, message: `Large audience: preparing up to ${prep.maxRecipients} recipients in the cloud. Reload this campaign until autopilot shows "prepared", then use send. ${prep.detail ?? ""}`, next: campaignPage(emailId) };
   }
   return { ok: true, message: `Queued. Review the unsent count on the campaign page, then use send.`, next: campaignPage(emailId), data: { queued } };
+}
+
+const yes = (input: FormData, name: string) => ["yes", "true", "on", "1"].includes(String(input.get(name) ?? "").trim().toLowerCase());
+
+/**
+ * Check a mail merge before anything is written: CSV shape, every merge tag
+ * filled for every recipient, and no rendered subject that the send guards
+ * would refuse. Returns the parsed audience or a readable problem.
+ */
+export function checkMailMerge(csv: string, subject: string, html: string) {
+  const parsed = parseOneTimeAudienceCsv(csv);
+  if (parsed.errors.length) return { ok: false as const, message: parsed.errors[0] };
+  if (!parsed.members.length) return { ok: false as const, message: "CSV did not contain any valid recipients." };
+  const missing = missingMergeValues(`${subject}\n${html}`, parsed.members);
+  if (missing.length) {
+    return {
+      ok: false as const,
+      message: `Merge check failed, nothing was imported: ${missing.map((m) => `{{${m.tag}}} is empty for ${m.missing} recipient(s), e.g. ${m.examples.join(", ")}`).join("; ")}. Add the column or use {{tag|fallback}}.`,
+    };
+  }
+  const badSubjects = parsed.members.flatMap((member) => {
+    const rendered = personalizeSubject(subject, buildRecipientPersonalization({ email: member.email, displayName: member.name, firstName: member.firstName, mergeData: member.mergeData }));
+    const terms = subjectPlaceholderTerms(rendered);
+    return terms.length ? [`${member.email}: "${rendered}" (${terms.join(", ")})`] : [];
+  });
+  if (badSubjects.length) {
+    return { ok: false as const, message: `Subject check failed for ${badSubjects.length} recipient(s); words like draft/test/TBD block sending. ${badSubjects.slice(0, 3).join("; ")}` };
+  }
+  return { ok: true as const, parsed };
 }
 
 export const ACTION_SPECS: ActionSpec[] = [
@@ -221,6 +254,34 @@ export const ACTION_SPECS: ActionSpec[] = [
     fields: [
       { name: "list_id", label: "List id", type: "hidden" },
       { name: "members", label: "Members", type: "textarea", required: true },
+    ],
+  },
+  {
+    action: "audience_import",
+    label: "Import one-time mail-merge audience",
+    description: "Create a one-time audience from a CSV (header row with an email column). Every other column becomes a merge tag: a `body` column fills {{body}}. Quoted fields may span lines. Returns data.listId for queue.",
+    fields: [
+      { name: "name", label: "Audience name", type: "text", required: true },
+      { name: "csv", label: "CSV", type: "textarea", required: true },
+    ],
+  },
+  {
+    action: "mail_merge",
+    label: "Mail merge (one step)",
+    description: "Everything up to the send button in one step: checks every merge tag for every row, imports the CSV as a one-time audience, saves the draft, queues it (held; nothing sends), emails you a test personalized as the first recipient, and creates a one-time approval link. You still approve the exact count yourself.",
+    fields: [
+      { name: "name", label: "Audience name", type: "text", required: true },
+      { name: "csv", label: "CSV (email column plus one column per merge tag, e.g. subject, body)", type: "textarea", required: true },
+      { name: "from", label: "From", type: "text", required: true, help: "e.g. Amol Sarva <amol@lifex.vc>" },
+      { name: "replyTo", label: "Reply-To", type: "email" },
+      { name: "subject", label: "Subject", type: "text", required: true, help: "e.g. {{subject}} to take each row's subject column" },
+      { name: "html", label: "HTML body", type: "textarea", required: true, help: "e.g. <p>{{body}}</p> plus a signature; line breaks in a value become <br>" },
+      { name: "campaigns", label: "Campaign labels (comma separated)", type: "text" },
+      { name: "tags", label: "Tags (comma separated)", type: "text" },
+      { name: "skip_test", label: "Skip the test email to me", type: "checkbox" },
+      { name: "skip_approval_link", label: "Skip the approval link", type: "checkbox" },
+      { name: "send_window", label: "Send window for the approval (optional, e.g. 07:00-21:00 America/New_York)", type: "text" },
+      { name: "confirm_recent_contact", label: "Queue even if recipients were contacted recently", type: "checkbox" },
     ],
   },
   {
@@ -392,6 +453,76 @@ export const ACTION_HANDLERS: Record<string, Handler> = {
     const listId = id(input, "list_id");
     const res = await importMembersAction(fd({ listId, members: String(input.get("members") ?? "") }));
     return { ok: true, message: `Imported: ${res.upserted} upserted, ${res.skippedInvalid} invalid, ${res.skippedDuplicate} duplicate.`, next: `/ai/lists/${listId}`, data: res };
+  },
+  async audience_import(input) {
+    const res = await importOneTimeAudienceAction(fd({ name: String(input.get("name") ?? "").trim(), csv: String(input.get("csv") ?? "") }));
+    if (!res.ok) return { ok: false, message: res.error ?? "Import failed." };
+    return {
+      ok: true,
+      message: `Imported ${res.imported} recipient(s) (skipped ${res.skippedInvalid} invalid, ${res.skippedDuplicate} duplicate). Merge tags: ${res.headers.filter(Boolean).map((h) => `{{${h}}}`).join(" ")}.`,
+      next: `/ai/lists/${res.list.id}`,
+      data: { listId: res.list.id, imported: res.imported, skippedInvalid: res.skippedInvalid, skippedDuplicate: res.skippedDuplicate, headers: res.headers },
+    };
+  },
+  async mail_merge(input) {
+    const csv = String(input.get("csv") ?? "");
+    const subject = String(input.get("subject") ?? "");
+    const html = String(input.get("html") ?? "");
+    const check = checkMailMerge(csv, subject, html);
+    if (!check.ok) return { ok: false, message: check.message };
+
+    const audience = await importOneTimeAudienceAction(fd({ name: String(input.get("name") ?? "").trim(), csv }));
+    if (!audience.ok) return { ok: false, message: audience.error ?? "Import failed." };
+    const listId = audience.list.id;
+    const done: string[] = [`Imported ${audience.imported} recipient(s) (skipped ${audience.skippedInvalid} invalid, ${audience.skippedDuplicate} duplicate).`];
+    const data: Record<string, unknown> = { listId, imported: audience.imported, skippedInvalid: audience.skippedInvalid, skippedDuplicate: audience.skippedDuplicate };
+    const stop = (message: string, next?: string): ActionResult => ({ ok: false, message: `${done.join(" ")} Stopped: ${message}`, next, data });
+
+    let emailId: string;
+    try {
+      const draft = await saveDraftAction(fd({
+        from: String(input.get("from") ?? ""),
+        replyTo: String(input.get("replyTo") ?? input.get("reply_to") ?? ""),
+        subject,
+        html,
+        recipients: "",
+        campaigns: String(input.get("campaigns") ?? ""),
+        tags: String(input.get("tags") ?? ""),
+      }));
+      emailId = draft.id;
+    } catch (error) {
+      return stop(`saving the draft failed: ${errorMessage(error)}`);
+    }
+    data.id = emailId;
+    data.emailId = emailId;
+    done.push("Draft saved.");
+
+    const queued = await queueToLists(emailId, [listId], yes(input, "confirm_recent_contact"));
+    if (!queued.ok) return stop(queued.message, campaignPage(emailId));
+    data.queued = queued.data?.queued;
+    if (typeof queued.data?.queued !== "number") {
+      done.push(queued.message);
+      return { ok: true, message: done.join(" "), next: campaignPage(emailId), data };
+    }
+    done.push(`Queued ${queued.data.queued} (held; nothing sends until you approve).`);
+
+    if (!yes(input, "skip_test")) {
+      const test = await sendQueuedTestAction(fd({ id: emailId }));
+      if (test.error) return stop(`the test email failed: ${test.error}`, campaignPage(emailId));
+      data.testSentTo = test.sentTo;
+      done.push(`Test sent to ${test.sentTo}${test.personalizedAs ? `, personalized as ${test.personalizedAs}` : ""}.`);
+    }
+
+    if (!yes(input, "skip_approval_link")) {
+      const request = await createSendRequestAction(fd({ id: emailId, send_window: String(input.get("send_window") ?? ""), send_at: "", note: `Mail merge: ${audience.imported} personalized emails.` }));
+      if (request.error || !request.url) return stop(request.error ?? "could not create the approval link.", campaignPage(emailId));
+      data.approvalUrl = request.url;
+      data.unsent = request.unsent;
+      done.push(`Approve the send of ${request.unsent?.toLocaleString("en-US")} here (works once, expires ${request.expiresAt}): ${request.url}`);
+    } else {
+      done.push("When ready, press Send on the Queue page.");
+    }
+    return { ok: true, message: done.join(" "), next: campaignPage(emailId), data };
   },
   async list_suppress_targets(input) {
     const listId = id(input, "list_id");

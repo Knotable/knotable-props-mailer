@@ -97,7 +97,7 @@ export function planCatalog(): Map<string, ActionSpec> {
 
 // Steps that email people, change who can do what, or destroy data. Their
 // presence is listed on the review page; every run needs a password anyway.
-const CONSEQUENTIAL = new Set(["send", "test_send", "test_to_me", "invite_users", "set_user_access", "delete", "unqueue", "retry_failed", "member_suppress", "list_suppress_targets"]);
+const CONSEQUENTIAL = new Set(["send", "mail_merge", "test_send", "test_to_me", "invite_users", "set_user_access", "delete", "unqueue", "retry_failed", "member_suppress", "list_suppress_targets"]);
 export const isConsequential = (action: string) => CONSEQUENTIAL.has(action);
 
 /** Check every step's action and fields against the catalog. Returns problems. */

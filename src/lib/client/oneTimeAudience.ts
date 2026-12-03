@@ -1,3 +1,5 @@
+import { mergeValueToHtml, normalizeMergeValue, singleLineMergeValue } from "../../../scripts/lib/merge-value.mjs";
+
 export type ParsedAudienceMember = {
   email: string;
   name?: string;
@@ -21,30 +23,55 @@ const NAME_KEYS = new Set(["name", "fullname", "displayname", "recipientname", "
 const FIRST_NAME_KEYS = new Set(["firstname", "first", "givenname", "recipientfirstname"]);
 const MERGE_TAG_RE = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\|\s*([^{}]*?))?\s*\}\}/g;
 
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = "";
+/**
+ * RFC 4180-style parser: quoted fields may contain commas, doubled quotes and
+ * line breaks (so a merge column can hold a whole multi-paragraph email body).
+ * Tab-separated input (pasted from a spreadsheet) is accepted when the header
+ * row has tabs and no commas. Blank records are dropped.
+ */
+export function parseCsvRecords(input: string): string[][] {
+  const text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const firstLine = text.slice(0, text.indexOf("\n") === -1 ? undefined : text.indexOf("\n"));
+  const delimiter = firstLine.includes("\t") && !firstLine.includes(",") ? "\t" : ",";
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field = "";
   let inQuotes = false;
 
-  for (let i = 0; i < line.length; i += 1) {
-    const char = line[i];
-    const next = line[i + 1];
+  const endField = () => {
+    record.push(field);
+    field = "";
+  };
+  const endRecord = () => {
+    endField();
+    if (record.some((value) => value.trim() !== "")) records.push(record.map((value) => value.trim()));
+    record = [];
+  };
 
-    if (char === '"' && inQuotes && next === '"') {
-      current += '"';
-      i += 1;
-    } else if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === "," && !inQuotes) {
-      fields.push(current);
-      current = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        field += char;
+      }
+    } else if (char === '"' && field.trim() === "") {
+      field = "";
+      inQuotes = true;
+    } else if (char === delimiter) {
+      endField();
+    } else if (char === "\n") {
+      endRecord();
     } else {
-      current += char;
+      field += char;
     }
   }
-
-  fields.push(current);
-  return fields.map((field) => field.trim());
+  if (field !== "" || record.length > 0) endRecord();
+  return records;
 }
 
 function normalizeKey(value: string) {
@@ -61,17 +88,11 @@ function compactKey(value: string) {
 }
 
 function normalizeValue(value: string | undefined) {
-  return value
-    ?.replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim() ?? "";
+  return singleLineMergeValue(value ?? "");
 }
 
 export function parseOneTimeAudienceCsv(input: string): AudienceParseResult {
-  const lines = input
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const lines = parseCsvRecords(input);
 
   if (lines.length === 0) {
     return {
@@ -84,7 +105,7 @@ export function parseOneTimeAudienceCsv(input: string): AudienceParseResult {
     };
   }
 
-  const headers = parseCsvLine(lines[0]).map((header) => normalizeKey(header));
+  const headers = lines[0].map((header) => normalizeKey(header));
   const compactHeaders = headers.map(compactKey);
   const emailIndex = compactHeaders.findIndex((header) => EMAIL_KEYS.has(header));
   if (emailIndex === -1) {
@@ -104,7 +125,7 @@ export function parseOneTimeAudienceCsv(input: string): AudienceParseResult {
   const members: ParsedAudienceMember[] = [];
 
   for (let lineIndex = 1; lineIndex < lines.length; lineIndex += 1) {
-    const fields = parseCsvLine(lines[lineIndex]);
+    const fields = lines[lineIndex];
     const email = normalizeValue(fields[emailIndex]).toLowerCase();
 
     if (!EMAIL_RE.test(email)) {
@@ -123,11 +144,12 @@ export function parseOneTimeAudienceCsv(input: string): AudienceParseResult {
 
     headers.forEach((header, index) => {
       if (!header) return;
-      const value = normalizeValue(fields[index]);
+      const compact = compactKey(header);
+      const singleLine = NAME_KEYS.has(compact) || FIRST_NAME_KEYS.has(compact) || EMAIL_KEYS.has(compact);
+      const value = singleLine ? normalizeValue(fields[index]) : normalizeMergeValue(fields[index] ?? "");
       if (!value) return;
 
       mergeData[header] = value;
-      const compact = compactKey(header);
       if (NAME_KEYS.has(compact)) name = value;
       if (FIRST_NAME_KEYS.has(compact)) firstName = value;
     });
@@ -159,15 +181,6 @@ function normalizeTokenName(value: string) {
   return value.replace(/[_.-]/g, "").toLowerCase();
 }
 
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function resolvePreviewTag(rawKey: string, rawFallback: string | undefined, member: ParsedAudienceMember) {
   const compactKey = normalizeTokenName(rawKey);
   const key = normalizeKey(rawKey);
@@ -193,7 +206,7 @@ export function personalizeAudiencePreview(
   return input.replace(MERGE_TAG_RE, (match, key: string, fallback: string | undefined) => {
     const value = resolvePreviewTag(key, fallback, member);
     if (value === null) return match;
-    return mode === "html" ? escapeHtml(value) : value;
+    return mode === "html" ? mergeValueToHtml(value) : value;
   });
 }
 
@@ -201,4 +214,30 @@ export function unresolvedMergeTags(input: string) {
   return [...input.matchAll(MERGE_TAG_RE)]
     .map((match) => match[1])
     .filter((value, index, all) => all.indexOf(value) === index);
+}
+
+export type MissingMergeValue = { tag: string; missing: number; examples: string[] };
+
+/**
+ * Every merge tag in `template` that some recipient cannot fill (no value in
+ * their row and no `{{tag|fallback}}`). The SES worker refuses to send a
+ * recipient with an unresolved tag, so this is checked before anything is
+ * imported or queued.
+ */
+export function missingMergeValues(template: string, members: ParsedAudienceMember[]): MissingMergeValue[] {
+  const problems = new Map<string, MissingMergeValue>();
+  const tags = [...template.matchAll(MERGE_TAG_RE)];
+  for (const member of members) {
+    for (const [, key, fallback] of tags) {
+      if (["queueid", "queue_id"].includes(normalizeTokenName(key))) continue;
+      if (resolvePreviewTag(key, fallback, member) !== null) continue;
+      const entry = problems.get(key) ?? { tag: key, missing: 0, examples: [] };
+      if (!entry.examples.includes(member.email)) {
+        entry.missing += 1;
+        if (entry.examples.length < 3) entry.examples.push(member.email);
+      }
+      problems.set(key, entry);
+    }
+  }
+  return [...problems.values()];
 }
