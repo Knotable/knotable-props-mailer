@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { esc, form, page, table } from "./html";
-import { ACTION_HANDLERS, ACTION_SPECS, PUBLIC_ACTIONS } from "./actions";
+import { ACTION_HANDLERS, ACTION_SPECS, PUBLIC_ACTIONS, checkMailMerge } from "./actions";
 
 describe("agent interface", () => {
   it("catalogs exactly the actions it can run", () => {
@@ -44,5 +44,36 @@ describe("request_send approval links", () => {
     expect(approve).toContain('transitionSendRequest(request, "pending"');
     expect(Object.keys(ACTION_HANDLERS)).toContain("request_send");
     expect(Object.keys(ACTION_HANDLERS).some((name) => /approve/.test(name))).toBe(false);
+  });
+});
+
+describe("one-step mail merge", () => {
+  const csv = 'email,first_name,subject,body\nada@example.com,Ada,"Portfolio call, Dec 10","Hi Ada,\n\nSee you Thursday.\n\nSam"\nbo@example.com,Bo,Portfolio call,"Hi Bo,\n\nSam"';
+
+  it("accepts a complete merge", () => {
+    const check = checkMailMerge(csv, "{{subject}}", "<p>{{body}}</p><p>{{firstName}}</p>");
+    expect(check.ok).toBe(true);
+    if (check.ok) expect(check.parsed.members.map((m) => m.email)).toEqual(["ada@example.com", "bo@example.com"]);
+  });
+
+  it("refuses before importing anything when a tag is empty for any row", () => {
+    const check = checkMailMerge(csv, "{{subject}}", "<p>{{opener}}</p>");
+    expect(check.ok).toBe(false);
+    if (!check.ok) expect(check.message).toMatch(/nothing was imported: \{\{opener\}\} is empty for 2 recipient/);
+  });
+
+  it("refuses rendered subjects the send guard would block", () => {
+    const check = checkMailMerge("email,subject\nx@example.com,Test of the call", "{{subject}}", "<p>Hi</p>");
+    expect(check.ok).toBe(false);
+    if (!check.ok) expect(check.message).toMatch(/Subject check failed for 1 recipient/);
+  });
+
+  it("stops at an approval link: it never approves or sends to the audience", () => {
+    const actions = readFileSync("src/lib/ai/actions.ts", "utf8");
+    const handler = actions.slice(actions.indexOf("async mail_merge("), actions.indexOf("async list_suppress_targets("));
+    expect(handler).toContain("checkMailMerge(");
+    expect(handler.indexOf("checkMailMerge(")).toBeLessThan(handler.indexOf("importOneTimeAudienceAction("));
+    expect(handler).toContain("createSendRequestAction(");
+    expect(handler).not.toContain("sendQueuedEmailAction");
   });
 });

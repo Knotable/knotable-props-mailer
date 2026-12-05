@@ -814,7 +814,8 @@ export async function queueCampaignAction(formData: FormData): Promise<QueueCamp
     const senderEmail = extractEmailAddress(email.from_address);
     if (senderEmail && !isBlockedRecipientEmail(senderEmail)) {
       const senderAccepted = await findAcceptedRecipients(supabase, emailId, [senderEmail]);
-      if (!senderAccepted.size) queueRows.push(buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel }));
+      const sample = queueRows.find((row) => row.list_id)?.payload;
+      if (!senderAccepted.size) queueRows.push(buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel, sample }));
     }
   }
 

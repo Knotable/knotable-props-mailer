@@ -92,4 +92,16 @@ describe("recipient personalization", () => {
       text: "Hello Nancy Doe",
     });
   });
+
+  it("keeps paragraph breaks from a body merge field", () => {
+    const recipient = buildRecipientPersonalization({
+      email: "a@example.com",
+      mergeData: { body: "Hi Ada,\r\n\r\nSee you <Thursday>.\n\n\n\nAmol", subject: "Line one\nline two" },
+    });
+    expect(personalizeEmailContent({ subject: "{{subject}}", html: "<p>{{body}}</p>", text: "{{body}}" }, recipient)).toEqual({
+      subject: "Line one line two",
+      html: "<p>Hi Ada,<br>\n<br>\nSee you &lt;Thursday&gt;.<br>\n<br>\nAmol</p>",
+      text: "Hi Ada,\n\nSee you <Thursday>.\n\nAmol",
+    });
+  });
 });

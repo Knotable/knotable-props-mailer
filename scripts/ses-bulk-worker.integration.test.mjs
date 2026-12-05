@@ -105,6 +105,40 @@ afterEach(async () => {
 });
 
 describe("SES autopilot worker (end to end against fakes)", { timeout: 90_000 }, () => {
+  it("sends a mail merge with multi-line bodies and parks only a row missing its merge data", async () => {
+    const email = seedCampaign({ recipients: 0, approve: false });
+    email.subject = "{{subject}}";
+    email.html = "<p>{{body}}</p>";
+    email.text = "{{body}}";
+    const row = (to, merge) => ({
+      id: crypto.randomUUID(), payload: { to, merge }, status: "pending", available_at: HOLD, locked_at: null,
+      correlation_id: null, ses_message_id: null, last_error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    });
+    backend.tables.mail_queue.push(
+      { email_id: email.id, attempts: 0, max_attempts: 5, list_id: null, ...row("ada@example.test", { subject: "Dec 10 call", body: "Hi Ada,\n\nSee you Thursday.\n\nSam" }) },
+      { email_id: email.id, attempts: 0, max_attempts: 5, list_id: null, ...row("bo@example.test", { subject: "Dec 10 call", body: "Hi Bo,\n\nSam" }) },
+      { email_id: email.id, attempts: 0, max_attempts: 5, list_id: null, ...row("legacy@example.test", {}) },
+    );
+    backend.tables.app_settings.push({
+      key: autopilotKey(email.id),
+      value: { emailId: email.id, approvalId: crypto.randomUUID(), approvedAt: new Date().toISOString(), approvedRecipients: 3, contentSha256: campaignContentDigest(email), subject: email.subject, state: "approved" },
+    });
+
+    const result = await runWorker();
+    expect(result.code, result.stderr).toBe(0);
+    const rows = rowsFor(email.id);
+    expect(count(rows, "succeeded")).toBe(2);
+    const parked = rows.find((r) => r.payload.to === "legacy@example.test");
+    expect(parked.status).toBe("dead");
+    expect(parked.last_error).toMatch(/Unresolved merge tag/);
+    expect(sentDestinations().sort()).toEqual(["ada@example.test", "bo@example.test"]);
+    const entry = backend.ses.bulkRequests.flatMap((request) => request.BulkEmailEntries)
+      .find((e) => e.Destination.ToAddresses[0] === "ada@example.test");
+    const data = JSON.parse(entry.ReplacementEmailContent.ReplacementTemplate.ReplacementTemplateData);
+    expect(Object.values(data)).toContain("Hi Ada,<br>\n<br>\nSee you Thursday.<br>\n<br>\nSam");
+    expect(Object.values(data)).toContain("Dec 10 call");
+  });
+
   it("drains an approved campaign exactly once, marks it sent, and notifies the operator", async () => {
     const email = seedCampaign({ recipients: 120 });
     const result = await runWorker();

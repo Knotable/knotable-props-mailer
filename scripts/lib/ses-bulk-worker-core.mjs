@@ -1,3 +1,5 @@
+import { mergeValueToHtml, normalizeMergeValue, singleLineMergeValue } from "./merge-value.mjs";
+
 const MERGE_TAG_RE = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\|\s*([^{}]*?))?\s*\}\}/g;
 
 export const BLOCKED_EMAIL_DOMAINS = new Set(["followupthen.com", "fut.io"]);
@@ -32,10 +34,6 @@ function mergeKey(value) {
   return value.trim().replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
 }
 
-function escapeHtml(value) {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\"/g, "&quot;").replace(/'/g, "&#39;");
-}
-
 export function recipientData(payload, queueId) {
   const email = normalize(payload.to).toLowerCase();
   const name = normalize(payload.toName) || undefined;
@@ -44,7 +42,7 @@ export function recipientData(payload, queueId) {
     Object.entries(payload.merge ?? {}).flatMap(([key, value]) => {
       if (!["string", "number", "boolean"].includes(typeof value)) return [];
       const keyValue = mergeKey(key);
-      const normalized = normalize(value);
+      const normalized = normalizeMergeValue(value);
       return keyValue && normalized ? [[keyValue, normalized]] : [];
     }),
   );
@@ -71,12 +69,12 @@ function resolve(rawKey, rawFallback, data) {
   throw new Error(`Unresolved merge tag: ${rawKey}`);
 }
 
-function compilePart(input, prefix, html) {
+function compilePart(input, prefix, mode) {
   let index = 0;
   const tokens = [];
   const template = input.replace(MERGE_TAG_RE, (_match, key, fallback) => {
     const token = `${prefix}${index++}`;
-    tokens.push({ token, key, fallback, html });
+    tokens.push({ token, key, fallback, mode });
     return `{{${token}}}`;
   });
   return { template, tokens };
@@ -92,16 +90,18 @@ export function compileTemplate({ subject, html, text, appBaseUrl }) {
       ? html.replace(/<\/body\s*>/i, `${pixel}</body>`)
       : `${html}\n${pixel}`
     : html;
-  const subjectPart = compilePart(subject, "s", false);
-  const htmlPart = compilePart(trackedHtml, "h", true);
-  const textPart = text ? compilePart(text, "t", false) : { template: undefined, tokens: [] };
+  const subjectPart = compilePart(subject, "s", "subject");
+  const htmlPart = compilePart(trackedHtml, "h", "html");
+  const textPart = text ? compilePart(text, "t", "text") : { template: undefined, tokens: [] };
   const tokens = [...subjectPart.tokens, ...htmlPart.tokens, ...textPart.tokens];
   return {
     content: { Subject: subjectPart.template, Html: htmlPart.template, ...(textPart.template ? { Text: textPart.template } : {}) },
     replacementData(data) {
-      return Object.fromEntries(tokens.map(({ token, key, fallback, html: isHtml }) => {
+      return Object.fromEntries(tokens.map(({ token, key, fallback, mode }) => {
         const value = resolve(key, fallback, data);
-        return [token, isHtml ? escapeHtml(value) : value];
+        if (mode === "html") return [token, mergeValueToHtml(value)];
+        if (mode === "subject") return [token, singleLineMergeValue(value)];
+        return [token, value];
       }));
     },
   };

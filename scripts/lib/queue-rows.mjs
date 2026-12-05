@@ -78,12 +78,21 @@ export function buildMemberQueueRow({ emailId, listId, email, member, campaignLa
   };
 }
 
-export function buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel }) {
+/**
+ * The operator's copy of a campaign. `sample` is one recipient's queue payload:
+ * its merge data fills the copy's tags, so a mail merge whose tags have no
+ * fallback ({{body}}, {{subject}}) still renders, showing what that recipient got.
+ */
+export function buildSenderCopyQueueRow({ emailId, email, senderEmail, campaignLabel, sample }) {
+  const merge = sample?.merge && Object.keys(sample.merge).length ? { merge: { ...sample.merge } } : {};
+  const toName = sample?.toName ? { toName: sample.toName } : {};
   return {
     email_id: emailId,
     list_id: null,
     payload: {
       to: senderEmail,
+      ...toName,
+      ...merge,
       subject: `[SENDER COPY] ${email.subject}`,
       tags: email.tags ?? [],
       campaigns: [...(email.campaigns ?? []), "sender-copy"],

@@ -18,6 +18,8 @@ type EmailContent = {
   text?: string;
 };
 
+import { mergeValueToHtml, normalizeMergeValue, singleLineMergeValue } from "../../scripts/lib/merge-value.mjs";
+
 const MERGE_TAG_RE = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*\|\s*([^{}]*?))?\s*\}\}/g;
 
 function normalizeValue(value: string | null | undefined) {
@@ -39,15 +41,6 @@ function normalizeMergeKey(value: string) {
     .toLowerCase();
 }
 
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function firstNameFromDisplayName(displayName: string | undefined) {
   if (!displayName) return undefined;
   const [first] = displayName.split(/\s+/);
@@ -64,7 +57,7 @@ export function buildRecipientPersonalization(
       .flatMap(([key, value]) => {
         if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return [];
         const normalizedKey = normalizeMergeKey(key);
-        const normalizedValue = normalizeValue(String(value));
+        const normalizedValue = normalizeMergeValue(String(value)) || undefined;
         if (!normalizedKey || !normalizedValue) return [];
         return [[normalizedKey, normalizedValue]];
       }),
@@ -124,8 +117,14 @@ export function personalizeText(input: string, personalization: RecipientPersona
   return personalize(input, personalization, (value) => value);
 }
 
+/** Subjects are one line: a multi-line merge value is joined with spaces. */
+export function personalizeSubject(input: string, personalization: RecipientPersonalization) {
+  return personalize(input, personalization, singleLineMergeValue);
+}
+
+/** HTML-escapes values; line breaks inside a merge value become <br>. */
 export function personalizeHtml(input: string, personalization: RecipientPersonalization) {
-  return personalize(input, personalization, escapeHtml);
+  return personalize(input, personalization, mergeValueToHtml);
 }
 
 export function personalizeEmailContent(
@@ -133,7 +132,7 @@ export function personalizeEmailContent(
   personalization: RecipientPersonalization,
 ): EmailContent {
   return {
-    subject: personalizeText(content.subject, personalization),
+    subject: personalizeSubject(content.subject, personalization),
     html: personalizeHtml(content.html, personalization),
     text: content.text ? personalizeText(content.text, personalization) : undefined,
   };
