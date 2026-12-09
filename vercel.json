@@ -1,1 +1,1 @@
-{}
+{ "crons": [{ "path": "/api/cron/autopilot-watchdog", "schedule": "23 14 * * *" }] }
