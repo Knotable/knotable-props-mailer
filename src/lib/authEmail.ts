@@ -79,7 +79,7 @@ export async function issueSignInToken(email: string, { create }: { create: bool
 let cachedFrom: string | null = null;
 
 /** Sender for auth email: AUTH_EMAIL_FROM, SES_NOTIFY_FROM, else the last campaign's verified sender. */
-async function authEmailFrom() {
+export async function authEmailFrom() {
   const configured = process.env.AUTH_EMAIL_FROM || process.env.SES_NOTIFY_FROM;
   if (configured) return configured;
   if (cachedFrom) return cachedFrom;

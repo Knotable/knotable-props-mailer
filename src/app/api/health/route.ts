@@ -178,6 +178,12 @@ export async function GET() {
       fix: 'Vercel → Environment Variables → add CRON_SECRET with a random string (e.g. openssl rand -hex 32). Protects /api/email/queue from unauthorized invocations.',
     },
     {
+      key: "GITHUB_ACTIONS_DISPATCH_TOKEN",
+      label: "Worker instant-start token",
+      severity: "critical",
+      fix: "Vercel → Environment Variables → GITHUB_ACTIONS_DISPATCH_TOKEN = a GitHub fine-grained token with Actions: write on Knotable/knotable-props-mailer, then redeploy. Without it approved sends wait for GitHub's cron, which can be hours late (incident 2026-12-09).",
+    },
+    {
       key: "APP_BASE_URL",
       label: "App base URL",
       severity: "warning",
