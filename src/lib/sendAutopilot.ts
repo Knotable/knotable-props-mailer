@@ -165,12 +165,29 @@ export type AutopilotDispatchResult = { dispatched: boolean; detail: string };
 
 // Optional instant start. Without a token the 5-minute schedule picks the
 // campaign up, so a failure here is informational, never fatal.
-export async function dispatchAutopilotWorker(emailId: string): Promise<AutopilotDispatchResult> {
+export async function dispatchAutopilotWorker(emailId: string, opts: { alertOnFailure?: boolean } = {}): Promise<AutopilotDispatchResult> {
+  const result = await dispatchOnce(emailId);
+  // A silent fallback to GitHub's best-effort cron caused the 2026-12-09
+  // stall, so a failed instant start now emails the operator.
+  if (!result.dispatched && emailId && opts.alertOnFailure !== false) {
+    const { sendOpsAlert } = await import("@/lib/autopilotWatchdog");
+    await sendOpsAlert("dispatch-failed", "Worker dispatch failed", [
+      `Approving ${emailId} could not start the GitHub worker instantly.`,
+      `Reason: ${result.reason ?? "unknown"}`,
+      "The send will wait for GitHub's cron, which can be hours late. Check GITHUB_ACTIONS_DISPATCH_TOKEN in Vercel (Actions: write on the repo, not expired), then redeploy.",
+    ]).catch((e) => console.error("[autopilot] alert failed", e));
+  }
+  return { dispatched: result.dispatched, detail: result.detail };
+}
+
+async function dispatchOnce(emailId: string): Promise<AutopilotDispatchResult & { reason?: string }> {
   const token = process.env.GITHUB_ACTIONS_DISPATCH_TOKEN;
   const fallback = `The next scheduled worker picks it up automatically. GitHub targets every ${AUTOPILOT_SCHEDULE_MINUTES} minutes but can run late.`;
-  if (!token || !emailId) return { dispatched: false, detail: fallback };
+  if (!emailId) return { dispatched: false, detail: fallback, reason: "no campaign id" };
+  if (!token) return { dispatched: false, detail: fallback, reason: "GITHUB_ACTIONS_DISPATCH_TOKEN is not set" };
   const repository = process.env.GITHUB_REPOSITORY ?? "Knotable/knotable-props-mailer";
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return { dispatched: false, detail: fallback };
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return { dispatched: false, detail: fallback, reason: "bad GITHUB_REPOSITORY" };
+  let reason = "unknown";
   try {
     const response = await fetch(`https://api.github.com/repos/${repository}/actions/workflows/ses-bulk-worker.yml/dispatches`, {
       method: "POST",
@@ -186,11 +203,13 @@ export async function dispatchAutopilotWorker(emailId: string): Promise<Autopilo
       signal: AbortSignal.timeout(8_000),
     });
     if (response.status === 204) return { dispatched: true, detail: "A worker is starting now." };
-    console.warn("[autopilot] dispatch failed", response.status, (await response.text()).slice(0, 300));
+    reason = `GitHub returned HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`;
+    console.error("[autopilot] dispatch failed", reason);
   } catch (error) {
-    console.warn("[autopilot] dispatch error", error);
+    reason = `network error: ${String(error)}`;
+    console.error("[autopilot] dispatch error", error);
   }
-  return { dispatched: false, detail: fallback };
+  return { dispatched: false, detail: fallback, reason };
 }
 
 export type AutopilotView = {
