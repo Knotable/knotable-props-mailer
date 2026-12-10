@@ -24,3 +24,8 @@ Supabase free-plan banner (all usage <50%), GitHub secrets / Supabase URL mismat
 - Env-var changes in Vercel need a redeploy.
 - A silent fallback is a failure mode; fallbacks must alert.
 - Rotate the dispatch token before it expires (fine-grained tokens expire).
+
+## Follow-up (merged with this fix)
+- Composer bug found the same day: a draft with several lists reopened as raw list addresses, so Send could mail the list aliases themselves. Fixed: lists restore correctly and the server refuses direct sends to list addresses.
+- SES worker now emails the operator straight through SES when a run fails, times out or is cancelled (independent of the app and of Vercel).
+- Remaining gap: the watchdog runs daily on Vercel Hobby. For 5-minute coverage, upgrade to Pro (`*/5` in `vercel.json`) or add an external pinger.

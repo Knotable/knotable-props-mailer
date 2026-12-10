@@ -123,3 +123,18 @@ jobs:
           --mode "$WORKER_MODE"
           --email-id "$WORKER_EMAIL_ID"
           --confirmation "$WORKER_CONFIRMATION"
+      # Incident 2026-12-09: failures were silent. A crashed or timed-out
+      # worker now emails the operator straight through SES, independent of the app.
+      - name: Alert operator on worker failure
+        if: failure() || cancelled()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERT_TO: ${{ vars.OPS_ALERT_EMAIL || 'amol@lifex.vc' }}
+        run: |
+          FROM="${SES_NOTIFY_FROM:-$SES_OPERATOR_EMAIL}"
+          aws sesv2 send-email --region "${AWS_REGION:-us-east-1}" \
+            --from-email-address "$FROM" \
+            --destination "ToAddresses=$ALERT_TO" \
+            --content "Simple={Subject={Data='[Props Mailer ALERT] SES worker ${{ job.status }}'},Body={Text={Data='The SES Autopilot worker ended with status ${{ job.status }} (mode $WORKER_MODE, campaign ${WORKER_EMAIL_ID:-any}). Sends may be paused mid-campaign. Logs: '$RUN_URL'. Fix, then re-run: Actions -> SES Autopilot -> Run workflow (autopilot).'}}}" \
+            || echo "::error::alert email failed"
+

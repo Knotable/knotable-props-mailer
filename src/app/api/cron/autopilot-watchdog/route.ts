@@ -2,7 +2,7 @@
  * GET /api/cron/autopilot-watchdog  (Bearer CRON_SECRET)
  * Finds approved sends with no worker heartbeat, re-dispatches the GitHub
  * worker, and emails the operator once a stall passes 20 minutes. Called by
- * the Vercel cron, by the GitHub probe on every tick, and safe to hit by hand.
+ * the Vercel cron (daily on Hobby) or any external pinger; safe to hit by hand.
  */
 import { NextResponse } from "next/server";
 import { dispatchAutopilotWorker, listActiveAutopilotRecords } from "@/lib/sendAutopilot";
