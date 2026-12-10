@@ -55,7 +55,7 @@ type Draft = {
   campaigns: string[];
   tags: string[];
   recipients: string[];
-  list_id: string | null;
+  list_ids: string[];
 };
 
 type Props = {
@@ -79,8 +79,8 @@ function isOneTimeList(list: List | null) {
 
 export function ComposerForm({ draft, lists, templateMode = false, templates = [], activeTemplateId = null, userEmail, canSend }: Props) {
   const router = useRouter();
-  const initialLists = draft?.list_id
-    ? lists.filter((l) => l.id === draft.list_id)
+  const initialLists = draft?.list_ids?.length
+    ? lists.filter((l) => draft.list_ids.includes(l.id))
     : [];
 
   const [selectedLists, setSelectedLists] = useState<List[]>(initialLists);
@@ -271,7 +271,7 @@ export function ComposerForm({ draft, lists, templateMode = false, templates = [
         return;
       }
       setAvailableLists((current) => [res.list, ...current.filter((list) => list.id !== res.list.id)]);
-      setSelectedList(res.list);
+      setSelectedLists([res.list]);
       setBanner({
         ok: true,
         message: `Imported ${res.imported.toLocaleString()} recipient${res.imported !== 1 ? "s" : ""} as "${res.list.name}".`,
