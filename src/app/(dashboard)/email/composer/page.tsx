@@ -31,7 +31,7 @@ export default async function ComposerPage({ searchParams }: Props) {
     campaigns: string[];
     tags: string[];
     recipients: string[];
-    list_id: string | null;
+    list_ids: string[];
   } | null = null;
 
   // Fetch available lists for the picker (needed for list detection below too)
@@ -41,7 +41,7 @@ export default async function ComposerPage({ searchParams }: Props) {
     .order("name");
 
   if (sourceId) {
-    const [{ data: emailRow }, { data: recipientRows }, { data: queueRow }] =
+    const [{ data: emailRow }, { data: recipientRows }, { data: queueRows }] =
       await Promise.all([
         supabase
           .from("emails")
@@ -52,33 +52,35 @@ export default async function ComposerPage({ searchParams }: Props) {
           .from("email_recipients")
           .select("recipient_address")
           .eq("email_id", sourceId),
-        // Check if this draft was already queued to a list
-        supabase
-          .from("mail_queue")
-          .select("list_id")
-          .eq("email_id", sourceId)
-          .not("list_id", "is", null)
-          .limit(1)
-          .maybeSingle(),
+        // Every list this draft was already queued to (a campaign can target
+        // several lists; the summary RPC avoids scanning large queues).
+        supabase.rpc("get_queue_campaign_summaries", {
+          p_email_ids: [sourceId],
+          p_now: new Date().toISOString(),
+        }),
       ]);
 
     if (emailRow) {
       const recipients = recipientRows?.map((r) => r.recipient_address) ?? [];
 
-      // Prefer the list_id from a queued row; fall back to matching a recipient
-      // address against known list addresses (handles drafts not yet queued).
-      let resolvedListId: string | null = (queueRow?.list_id as string | null) ?? null;
-      if (!resolvedListId && recipients.length === 1) {
-        const matchedList = lists?.find(
-          (l) => l.address.toLowerCase() === recipients[0].toLowerCase(),
-        );
-        if (matchedList) resolvedListId = matchedList.id;
+      // Prefer the lists from queued rows. Otherwise the Composer saves the
+      // selected lists as their addresses in email_recipients, so map those
+      // back to lists, but only when EVERY saved recipient is a list address
+      // (a mixed set stays in the textarea so nothing is silently dropped).
+      const queuedListIds = new Set(
+        (queueRows ?? []).map((r) => r.list_id).filter((id): id is string => Boolean(id)),
+      );
+      let resolvedListIds = (lists ?? []).filter((l) => queuedListIds.has(l.id)).map((l) => l.id);
+      if (resolvedListIds.length === 0 && recipients.length > 0) {
+        const byAddress = new Map((lists ?? []).map((l) => [l.address.toLowerCase(), l.id]));
+        const matched = recipients.map((r) => byAddress.get(r.toLowerCase()));
+        if (matched.every(Boolean)) resolvedListIds = [...new Set(matched as string[])];
       }
 
       draft = {
         ...emailRow,
         recipients,
-        list_id: resolvedListId,
+        list_ids: resolvedListIds,
       };
     }
   }
@@ -94,7 +96,7 @@ export default async function ComposerPage({ searchParams }: Props) {
       campaigns: [],
       tags: [],
       recipients: [],
-      list_id: null,
+      list_ids: [],
     };
   }
 

@@ -940,6 +940,21 @@ export async function sendTestAction(formData: FormData): Promise<{ sent: number
     const recipients = parseRecipients(parsed.data.recipients);
     if (!recipients.length) return { sent: 0, error: "Need at least one valid recipient email address" };
 
+    // List addresses are labels, not mailboxes: a direct send to one would mail
+    // the alias itself and reach nobody on the list. Refuse and point at Lists.
+    {
+      const { data: listRows } = await getSupabaseAdmin()
+        .from("lists")
+        .select("name, address")
+        .in("address", [...new Set(recipients.flatMap((r) => [r, r.toLowerCase()]))]);
+      if (listRows && listRows.length > 0) {
+        return {
+          sent: 0,
+          error: `${listRows.map((l) => l.address).join(", ")} ${listRows.length === 1 ? "is a list address" : "are list addresses"}, not ${listRows.length === 1 ? "a mailbox" : "mailboxes"}. Pick ${listRows.length === 1 ? "it" : "them"} from the Lists menu and use Queue so the members are emailed. Nothing was sent.`,
+        };
+      }
+    }
+
     // Send individually so recipients never see each other.
     const results = await Promise.allSettled(
       recipients.map(async (recipient) => {
