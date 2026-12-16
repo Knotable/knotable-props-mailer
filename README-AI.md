@@ -14,6 +14,14 @@ For Next.js behavior, read the version-matched bundled documentation under `node
 
 ---
 
+## MCP SERVER — `/api/mcp` (2026-12-16)
+
+Remote MCP (Streamable HTTP, stateless JSON) so Claude and other agents drive the mailer as a connector, Resend-style. Code: `src/lib/mcp/server.ts`, `src/app/api/mcp/[[...token]]/route.ts`, tests `src/lib/mcp/server.test.ts`.
+
+- **Auth:** `MCP_TOKEN` env (>= 24 chars). Send `Authorization: Bearer <token>`, or use `https://<app>/api/mcp/<token>` for clients that take only a URL (claude.ai custom connectors). Unset token = endpoint disabled.
+- **How it works:** each call mints a 5-minute bypass cookie and calls the app's own `/ai` JSON pages and `/ai/do/<action>`, so every guard is identical to the UI. Requires the bypass password to be configured. With Vercel Deployment Protection on, set `VERCEL_AUTOMATION_BYPASS_SECRET`.
+- **Tools:** reads `get_status`, `list_campaigns`, `get_campaign`, `get_campaign_log`, `get_campaign_outcomes`, `get_campaign_analytics`, `list_lists`, `get_list`; plus every `/ai` action from `ACTION_SPECS` (sign-in/out excluded), generated automatically — new actions appear as tools with no MCP change.
+
 ## AI PLANS — how an agent gets work done without reaching the app (2026-12-02)
 
 Cloud agent sessions usually cannot reach `knotable-props-mailer.vercel.app` (network policy) and must never hold the operator's password. Instead the agent **writes a plan**, the operator reviews it on **Plans** (`/plans`, admin-only) and taps **Run** with their password. Code: `scripts/lib/plan-core.mjs` (format, sealing, references), `src/lib/plans.ts` (catalog, review checks, run), `src/app/(dashboard)/plans/`.
