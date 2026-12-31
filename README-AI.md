@@ -14,6 +14,10 @@ For Next.js behavior, read the version-matched bundled documentation under `node
 
 ---
 
+## ONE-CLICK UNSUBSCRIBE (2026-12-31)
+
+Every bulk send carries `List-Unsubscribe` + `List-Unsubscribe-Post` headers with a signed per-recipient link to `/api/unsubscribe/{address}/{signature}` (`scripts/lib/unsubscribe-link.mjs`). POST opts the address out of every list; GET only shows a confirm button, because link scanners open links. For the body, use `<a ses:no-track href="{{unsubscribe_url|mailto:a@sarva.co?subject=Unsubscribe}}">`: the worker fills the tag, and tests show the mailto fallback. The secret is `app_settings.unsubscribe_secret`, created by the first send; never change it, or links in sent email stop working.
+
 ## COMPACT LIST STORAGE (2026-12-31)
 
 `list_members` is a **view** over `list_contacts` (one row per address) and `list_memberships` (one narrow row per list + contact, keyed by `lists.list_no`). Migrations `20261231_1_save_list_members.sql` then `20261231_2_compact_list_storage.sql`; deploy the app between them.

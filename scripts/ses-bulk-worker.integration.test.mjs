@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakeBackend } from "./lib/test-support/fake-backend.mjs";
+import { UNSUBSCRIBE_SECRET_KEY, unsubscribeUrl } from "./lib/unsubscribe-link.mjs";
 import { AMBIGUOUS_CLAIM_PREFIX, autopilotKey, campaignContentDigest, WORKER_LEASE_KEY } from "./lib/autopilot-core.mjs";
 
 const WORKER = fileURLToPath(new URL("./ses-bulk-worker.mjs", import.meta.url));
@@ -154,6 +155,24 @@ describe("SES autopilot worker (end to end against fakes)", { timeout: 90_000 },
     expect(backend.ses.notices[0].Destination.ToAddresses).toEqual(["ops@example.test"]);
     expect(backend.tables.app_settings.find((row) => row.key === WORKER_LEASE_KEY).value.token).toBeNull();
     expect(result.stdout).not.toContain("@example.test");
+  });
+
+  it("gives every recipient their own one-click unsubscribe link, in the headers and the body", async () => {
+    const email = seedCampaign({ recipients: 3 });
+    email.html = '<a href="{{unsubscribe_url|mailto:sam@example.test}}">Unsubscribe</a>';
+    recordFor(email.id).contentSha256 = campaignContentDigest(email);
+    const result = await runWorker();
+    expect(result.code, result.stderr).toBe(0);
+    const secret = backend.tables.app_settings.find((row) => row.key === UNSUBSCRIBE_SECRET_KEY).value;
+    const entries = backend.ses.bulkRequests.flatMap((request) => request.BulkEmailEntries);
+    expect(entries).toHaveLength(3);
+    for (const entry of entries) {
+      const url = unsubscribeUrl("https://app.example.test", secret, entry.Destination.ToAddresses[0]);
+      const headers = Object.fromEntries(entry.ReplacementHeaders.map(({ Name, Value }) => [Name, Value]));
+      expect(headers["List-Unsubscribe"]).toContain(new URL(url).pathname);
+      expect(headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+      expect(entry.ReplacementEmailContent.ReplacementTemplate.ReplacementTemplateData).toContain(new URL(url).pathname);
+    }
   });
 
   it("never sends a campaign that is 'sending' but has no app approval", async () => {
