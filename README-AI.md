@@ -14,6 +14,17 @@ For Next.js behavior, read the version-matched bundled documentation under `node
 
 ---
 
+## COMPACT LIST STORAGE (2026-12-31)
+
+`list_members` is a **view** over `list_contacts` (one row per address) and `list_memberships` (one narrow row per list + contact, keyed by `lists.list_no`). Migrations `20261231_1_save_list_members.sql` then `20261231_2_compact_list_storage.sql`; deploy the app between them.
+
+- Read, `.insert()`, `.update()` and `.delete()` on `list_members` work as before (INSTEAD OF triggers). **`.upsert(..., { onConflict })` does not**: use `saveListMembers()` (`src/lib/listMembers.ts`) / rpc `save_list_members`.
+- `guard_list_membership` keeps globally blocked addresses blocked and never moves an opted-out membership back to `active` unless `metadata.resubscribed_at` changes.
+- Do not store import leftovers in `metadata`: only what sending, suppression or the UI reads. Never put a rank in `name`/`display_name`; those reach greetings and the To line (importer now writes `list_rank`).
+- `import_list_members`, `suppress_recipients` and the signup functions from the never-merged 2026-09-17 overnight build still exist in the live database. Nothing calls them, and those that use `ON CONFLICT` on `list_members` fail now that it is a view.
+
+---
+
 ## MCP SERVER — `/api/mcp` (2026-12-16)
 
 Remote MCP (Streamable HTTP, stateless JSON) so Claude and other agents drive the mailer as a connector, Resend-style. Code: `src/lib/mcp/server.ts`, `src/app/api/mcp/[[...token]]/route.ts`, tests `src/lib/mcp/server.test.ts`.

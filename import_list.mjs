@@ -66,8 +66,7 @@ let errors      = 0;
 async function flushBatch() {
   if (!batch.length) return;
   const { error } = await supabase
-    .from('list_members')
-    .upsert(batch, { onConflict: 'list_id,email' });
+    .rpc('save_list_members', { p_rows: batch });
   if (error) {
     console.error('\nBatch upsert error:', error.message);
     errors++;
