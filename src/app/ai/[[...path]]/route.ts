@@ -7,6 +7,7 @@ import { getServerAuthContext } from "@/lib/authAccess";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { getMailerRuntimeLimits } from "@/lib/dailyQuota";
 import { describeAutopilot, estimateSendDuration, getAutopilotRecord, getAutopilotRecords, isActiveAutopilot, listActiveAutopilotRecords } from "@/lib/sendAutopilot";
+import { findPeople } from "@/lib/people";
 import { ACTION_SPECS, type ActionResult } from "@/lib/ai/actions";
 import { dl, esc, form, link, page, table, type ActionSpec } from "@/lib/ai/html";
 
@@ -55,6 +56,7 @@ function indexView(auth: Auth): View {
     ["GET /ai/campaigns/{id}/analytics", "Accepted, delivered, bounced, complained, opened, clicked."],
     ["GET /api/email/preview/{id}", "Rendered HTML of the email (human-style preview)."],
     ["GET /ai/lists", "Lists with active member counts."],
+    ["GET /ai/people?q=text&limit=20", "Master people database: search by name, company, email, phone, #rank or id:123. Admins only."],
     ["GET /ai/lists/{id}?q=text&status=active|unsubscribed|blocked&page=0", "Members (100 per page), import and suppress forms."],
   ];
   const actions = ACTION_SPECS.map((action) => [
@@ -397,6 +399,20 @@ ${form(cleanupAction, returnTo)}`,
   };
 }
 
+async function peopleView(url: URL, returnTo: string): Promise<View> {
+  const q = url.searchParams.get("q")?.trim() ?? "";
+  const people = await findPeople(q, Number(url.searchParams.get("limit")) || 20);
+  const action = spec("person_save", {}, people.length === 1 ? { id: people[0].id } : {});
+  return {
+    title: "People",
+    html: `<form id="people-search" method="get" action="/ai/people"><label for="q">Name, company, email, phone, #rank or id:123</label> <input id="q" name="q" value="${esc(q)}"> <button type="submit">Search</button></form>
+${table("people-table", ["Id", "Name", "Company", "Rank", "Last contact", "Emails and phones", "Notes"], people.map((p) => [link(`/ai/people?q=id:${p.id}`, String(p.id)), p.name, p.company, p.dunbar_rank, p.last_contact, (p.handles ?? []).join(", "), (p.notes ?? []).map((n) => `${n.at} ${n.about}: ${n.note}${n.related ? ` (${n.related}, id ${n.related_id})` : ""}`).join("; ")]), [0])}
+${form(action, returnTo)}`,
+    data: { q, people },
+    actions: [action],
+  };
+}
+
 function respond(view: View, auth: Auth, url: URL, request: Request) {
   const result: ActionResult | null = url.searchParams.has("result")
     ? { ok: url.searchParams.get("ok") === "1", message: url.searchParams.get("result") ?? "" }
@@ -454,6 +470,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ path
     else if (section === "campaigns" && UUID.test(itemId ?? "") && sub === "analytics") view = await analyticsView(itemId!);
     else if (section === "lists" && !itemId) view = await listsView(returnTo);
     else if (section === "lists" && UUID.test(itemId ?? "") && !sub) view = await listView(itemId!, url, returnTo);
+    else if (section === "people" && !itemId) view = auth.canManageUsers ? await peopleView(url, returnTo) : { status: 403, title: "Admins only", html: "<p>Admins only.</p>", data: { error: "forbidden" } };
     view ??= { status: 404, title: "Not found", html: `<p>No such page. ${link("/ai", "Catalog")}</p>`, data: { error: "not_found" } };
     return respond(view, auth, url, request);
   } catch (error) {

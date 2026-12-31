@@ -51,6 +51,11 @@ export const dashboardNav: NavItem[] = [
     description: "Members and imports",
   },
   {
+    label: "People",
+    href: "/people",
+    description: "Master contact records",
+  },
+  {
     label: "Account",
     href: "/account",
     description: "Password and email",

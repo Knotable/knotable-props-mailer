@@ -688,7 +688,13 @@ async function findLateSuppressed(items) {
   const inactive = await retry("late suppression lookup", () => unwrap("late suppression lookup")(
     supabase.from("list_members").select("list_id, email, status").in("email", addresses).neq("status", "active"),
   ), 4);
-  return lateSuppressedIds(items, inactive ?? []);
+  const personal = await retry("write-personally lookup", async () => {
+    const { data, error } = await supabase.rpc("crm_no_bulk_among", { p_emails: addresses });
+    if (error?.code === "PGRST202") return []; // people migration not applied
+    if (error) throw error;
+    return data ?? [];
+  }, 4);
+  return lateSuppressedIds(items, [...(inactive ?? []), ...personal.map((email) => ({ email, status: "blocked" }))]);
 }
 
 // Cross-campaign duplicate guard. A campaign split into batches (or

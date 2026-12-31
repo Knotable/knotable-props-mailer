@@ -90,6 +90,7 @@ const NAV: [string, string][] = [
   ["/ai/campaigns", "campaigns"],
   ["/ai/campaigns/new", "new campaign"],
   ["/ai/lists", "lists"],
+  ["/ai/people", "people"],
   ["/ai/login", "login"],
 ];
 

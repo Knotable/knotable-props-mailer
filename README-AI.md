@@ -14,6 +14,17 @@ For Next.js behavior, read the version-matched bundled documentation under `node
 
 ---
 
+
+## People: the master record of who is who
+
+`/people` (admins), `/ai/people`, and the MCP tools `find_people` and `person_save` all use `crm_people`, `crm_handles`, `crm_notes` (`20261231_3_people_crm.sql`, `src/lib/people.ts`).
+
+- **When Amol corrects a name, relationship or duplicate, save it with `person_save`.** The field goes into `corrected` and no import overwrites it again. A new name is also written to list metadata, which is where greetings come from; rows already in `mail_queue` keep the old name.
+- One email or phone belongs to one person. Merging moves everything to the survivor and leaves `merged_into` behind, so old ids still work. Never merge on name alone.
+- `no_bulk` means Amol writes to them himself: the send worker cancels them in any campaign (`crm_no_bulk_among`).
+- Refresh from Dunbar with `people_import` (at most 2,000 rows a call, worst ranks first). It matches on a shared email or phone. Seeded 2026-12-31 from Dunbar's 23,838 ranked people.
+- Not in here: LP status and money (the live LP Master sheet and HubSpot are the authority), and Dunbar's private rating notes.
+
 ## COMPACT LIST STORAGE (2026-12-31)
 
 `list_members` is a **view** over `list_contacts` (one row per address) and `list_memberships` (one narrow row per list + contact, keyed by `lists.list_no`). Migrations `20261231_1_save_list_members.sql` then `20261231_2_compact_list_storage.sql`; deploy the app between them.

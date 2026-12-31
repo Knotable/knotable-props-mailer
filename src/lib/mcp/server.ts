@@ -87,6 +87,14 @@ export const READ_TOOLS: ReadTool[] = [
     ["id"],
     (a) => `/ai/lists/${a.id}?format=json${qs(a, ["q", "status", "page"])}`,
   ),
+  read(
+    "find_people",
+    "Find people",
+    "Look someone up in Amol's master people database (one record per person: correct name, every email and phone, closeness rank, relationships, notes, mailing status). Search by name, company, email, phone, #rank or id:123. This is the authority on who is who; record corrections with person_save.",
+    { q: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 } },
+    [],
+    (a) => `/ai/people?format=json${qs(a, ["q", "limit"])}`,
+  ),
 ];
 
 // ---------- action tools (generated from ACTION_SPECS) ----------
@@ -162,6 +170,7 @@ const text = (value: unknown, isError = false) => ({
 
 const INSTRUCTIONS = `Props Mailer: Amol's SES-backed newsletter/campaign mailer.
 Typical flow: save_draft → test_to_me → queue (to list_id) → send. Personalized one-offs: mail_merge (imports CSV, drafts, queues held, sends you a [TEST], returns an approval link; it never sends to the audience).
+People: find_people and person_save are Amol's master record of who is who. When he corrects a name, a relationship or a duplicate, save it there.
 Sending to an audience always needs the operator's exact-count approval; do not try to work around a refusal. Use get_campaign to see which actions are valid right now.`;
 
 async function callTool(name: string, args: Record<string, unknown>, caller: Caller) {

@@ -24,6 +24,7 @@ import { createSendRequestAction } from "@/app/(dashboard)/approve/[token]/actio
 import { templateFromCampaign } from "@/app/(dashboard)/email/templates/actions";
 import { replaceCampaignLinkAction } from "@/app/(dashboard)/email/link-fix-actions";
 import { importMembersAction, suppressListMemberAction, suppressListTargetsAction, upsertListAction } from "@/app/(dashboard)/lists/actions";
+import { importPeople, personInputFromForm, savePerson } from "@/lib/people";
 import { bypassLogin, signInWithPassword, signOutAction } from "@/app/(auth)/login/actions";
 import { missingMergeValues, parseOneTimeAudienceCsv } from "@/lib/client/oneTimeAudience";
 import { buildRecipientPersonalization, personalizeSubject } from "@/lib/personalization";
@@ -285,6 +286,33 @@ export const ACTION_SPECS: ActionSpec[] = [
     ],
   },
   {
+    action: "person_save",
+    label: "Save person",
+    description: "Record something in the master people database: correct a name, note a fact, link two people, merge duplicates. Finds the person by id (from find_people) or by an email or phone; adds a new person if a name is given and nobody matches. Corrections are permanent: imports never overwrite them, and a new name also updates the mailing lists' greetings. Emails already queued keep the old wording.",
+    fields: [
+      { name: "id", label: "Person id", type: "text" },
+      { name: "handle", label: "Or any email or phone they use", type: "text" },
+      { name: "name", label: "Correct full name", type: "text" },
+      { name: "goes_by", label: "First name to greet them with", type: "text", help: "Only if it differs from the first word of the name" },
+      { name: "company", label: "Company", type: "text" },
+      { name: "add_handles", label: "Emails or phones to add (comma separated)", type: "text" },
+      { name: "merge_ids", label: "Ids of duplicates to merge into this person (comma separated)", type: "text", help: "Cannot be undone automatically. Never merge on name alone." },
+      { name: "note", label: "Note", type: "textarea" },
+      { name: "related_id", label: "Person id the note connects them to", type: "text", help: "e.g. note 'Father of Tom', related_id = Tom's id" },
+      { name: "no_bulk", label: "Mass email", type: "select", options: [{ value: "", label: "Leave as is" }, { value: "true", label: "Never: only write to them personally" }, { value: "false", label: "Allowed" }] },
+      { name: "source", label: "Where this came from", type: "text", help: "e.g. Amol, 31 Dec 2026" },
+    ],
+  },
+  {
+    action: "people_import",
+    label: "Refresh people from a source",
+    description: "Bulk add or update people from a JSON array of {name, company, handles[], dunbar_rank, closeness, emails, messages, known_since, last_contact, note, note_kind, at}. Matches on a shared email or phone, never on name, and leaves hand-corrected fields alone. Send worst ranks first when splitting into batches (2,000 rows or fewer each).",
+    fields: [
+      { name: "rows", label: "JSON rows", type: "textarea", required: true },
+      { name: "source", label: "Source name", type: "text", required: true },
+    ],
+  },
+  {
     action: "member_suppress",
     label: "Suppress member",
     description: "Unsubscribe one member from this list.",
@@ -530,6 +558,14 @@ export const ACTION_HANDLERS: Record<string, Handler> = {
     if (res.error) return { ok: false, message: res.error };
     const detail = Object.entries(res.counts ?? {}).map(([key, n]) => `${key}: ${n}`).join(", ");
     return { ok: true, message: `${res.dryRun ? "Dry run: would block" : "Blocked"} ${res.total} member(s). ${detail}`, next: `/ai/lists/${listId}`, data: { dryRun: res.dryRun, counts: res.counts, total: res.total } };
+  },
+  async person_save(input) {
+    const person = await savePerson(personInputFromForm(input));
+    return { ok: true, message: `Saved ${person.name} (id ${person.id}).`, next: `/ai/people?q=id:${person.id}`, data: { person } };
+  },
+  async people_import(input) {
+    const counts = await importPeople(String(input.get("rows") ?? ""), id(input, "source"));
+    return { ok: true, message: `Added ${counts.added}, updated ${counts.updated}.`, next: "/ai/people", data: counts };
   },
   async member_suppress(input) {
     const listId = id(input, "list_id");

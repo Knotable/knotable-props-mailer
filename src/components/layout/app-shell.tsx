@@ -5,6 +5,7 @@ import {
   BarChart3,
   CheckCircle2,
   CloudCog,
+  Contact,
   History,
   LayoutTemplate,
   List,
@@ -34,6 +35,7 @@ const navIconByHref: Record<string, LucideIcon> = {
   "/email/aws-native": CloudCog,
   "/email/analytics": BarChart3,
   "/lists": List,
+  "/people": Contact,
   "/account": UserCircle,
   "/users": Users,
   "/plans": Workflow,
@@ -193,7 +195,7 @@ export const AppShell = ({
 }: AppShellProps) => {
   const pathname = usePathname();
   const navItems = dashboardNav.filter((item) =>
-    ((item.href !== "/users" && item.href !== "/plans") || canManageUsers)
+    ((item.href !== "/users" && item.href !== "/plans" && item.href !== "/people") || canManageUsers)
     && (item.href !== "/email/aws-native" || (canSend && awsNativeEnabled)),
   );
 
