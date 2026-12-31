@@ -104,13 +104,17 @@ export default async function ListDetailPage({
   // Fetch list details + total member count
   const { data: list } = await supabase
     .from("lists")
-    .select("id, name, address, description, updated_at, list_members(count)")
+    .select("id, name, address, description, updated_at")
     .eq("id", listId)
     .single();
 
   if (!list) notFound();
 
-  const totalCount = (list.list_members as { count: number }[])?.[0]?.count ?? 0;
+  const { count: totalMembers } = await supabase
+    .from("list_members")
+    .select("id", { count: "exact", head: true })
+    .eq("list_id", listId);
+  const totalCount = totalMembers ?? 0;
   let matchingCountQuery = supabase
     .from("list_members")
     .select("id", { count: "exact", head: true })

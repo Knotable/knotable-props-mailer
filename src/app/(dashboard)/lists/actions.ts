@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getServerAuthContext } from "@/lib/authAccess";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { saveListMembers } from "@/lib/listMembers";
 import { logAudit } from "@/lib/logger";
 import type { Json } from "@/supabase/types";
 import {
@@ -97,12 +98,11 @@ function parseMemberRows(input: string) {
       const rank = fields[0] && /^\d+$/.test(fields[0]) ? Number(fields[0]) : null;
       const rawName = fields.length >= 3 ? fields[1] : "";
       const name = rawName ? cleanImportedName(rawName, email) : null;
-      const displayName = name && rank !== null ? `${name} (rank: ${rank})` : name;
       const metadata: Record<string, Json> = {};
 
-      if (rank !== null) metadata.rank = rank;
+      // Never put the rank in a name field: those reach greetings and the To line.
+      if (rank !== null) metadata.list_rank = rank;
       if (name) metadata.name = name;
-      if (displayName) metadata.display_name = displayName;
 
       return [{ email, metadata: metadata as Json }];
     })
@@ -147,22 +147,14 @@ async function upsertOwnerAlwaysIncludeMember(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   listId: string,
 ) {
-  const { error } = await supabase.from("list_members").upsert(
-    {
-      list_id: listId,
-      email: OWNER_ALWAYS_INCLUDE_EMAIL,
-      status: "active",
-      source: "always_include_owner",
-      unsubscribed_at: null,
-      metadata: {
-        name: "Amol Sarva",
-        display_name: "Amol Sarva",
-        always_include_owner: true,
-      } satisfies Json,
-    },
-    { onConflict: "list_id,email" },
-  );
-  if (error) throw error;
+  await saveListMembers(supabase, [{
+    list_id: listId,
+    email: OWNER_ALWAYS_INCLUDE_EMAIL,
+    status: "active",
+    source: "always_include_owner",
+    unsubscribed_at: null,
+    metadata: { name: "Amol Sarva", always_include_owner: true },
+  }]);
 }
 
 export async function upsertListAction(formData: FormData) {
@@ -242,7 +234,6 @@ export async function importMembersAction(formData: FormData) {
     email: OWNER_ALWAYS_INCLUDE_EMAIL,
     metadata: {
       name: "Amol Sarva",
-      display_name: "Amol Sarva",
       always_include_owner: true,
     } as Json,
   };
@@ -264,10 +255,7 @@ export async function importMembersAction(formData: FormData) {
           metadata: blocked ? blockedMemberMetadata(member.metadata) : member.metadata,
         };
       });
-    const { error } = await supabase
-      .from("list_members")
-      .upsert(rows, { onConflict: "list_id,email" });
-    if (error) throw error;
+    await saveListMembers(supabase, rows);
   }
 
   logAudit({

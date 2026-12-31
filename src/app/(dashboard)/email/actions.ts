@@ -455,11 +455,7 @@ export async function importOneTimeAudienceAction(formData: FormData) {
         const blocked = isBlockedRecipientEmail(member.email);
         const metadata = {
           name: member.name,
-          display_name: member.name,
           first_name: member.firstName,
-          one_time_audience: true,
-          source_filename: sourceFilename,
-          source_row: member.sourceRow,
           merge: member.mergeData,
         } satisfies Json;
 
