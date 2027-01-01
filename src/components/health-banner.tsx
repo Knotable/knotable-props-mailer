@@ -83,7 +83,13 @@ export function HealthBanner() {
     if (!report || dismissed || (report.ok && report.warnings === 0)) return;
 
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => {
+    let timeout: number;
+    const recheck = () => {
+      // A tab nobody is looking at does not need to keep asking.
+      if (document.hidden) {
+        timeout = window.setTimeout(recheck, HEALTH_WARNING_RECHECK_MS);
+        return;
+      }
       const prev = readJson<{ critical?: number }>(DISMISSED_KEY);
       fetch("/api/health", { signal: controller.signal })
         .then((r) => r.json())
@@ -98,7 +104,8 @@ export function HealthBanner() {
           }
         })
         .catch(() => undefined);
-    }, HEALTH_WARNING_RECHECK_MS);
+    };
+    timeout = window.setTimeout(recheck, HEALTH_WARNING_RECHECK_MS);
 
     return () => {
       window.clearTimeout(timeout);

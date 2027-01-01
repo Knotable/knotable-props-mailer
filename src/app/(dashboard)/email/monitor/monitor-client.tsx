@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ProgressStatus } from "@/components/progress-status";
 import { DataFreshness } from "@/components/data-freshness";
 import type { AutopilotRecord, AutopilotView } from "@/lib/sendAutopilot";
+import { nextPollMs } from "@/lib/monitorPolling";
 import { pauseQueuedEmailAction } from "../actions";
 
 type RecipientLogRow = {
@@ -19,6 +20,8 @@ type RecipientLogRow = {
 type QueueSnapshot = {
   ok: true;
   generatedAt: string;
+  countedAt?: string | null;
+  countsStale?: boolean;
   emailId: string | null;
   subject: string | null;
   emailStatus: string | null;
@@ -50,7 +53,7 @@ type QueueSnapshot = {
   failed: number;
   dead: number;
   canceled: number;
-  recipientLog?: RecipientLogRow[];
+  recipientLog?: RecipientLogRow[] | null;
   autopilot?: AutopilotRecord | null;
   autopilotView?: AutopilotView | null;
   autopilotQueue?: {
@@ -67,7 +70,7 @@ type Props = {
   notice?: string;
 };
 
-const POLL_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -100,52 +103,82 @@ export function MonitorClient({ emailId, notice }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [lastResponseAt, setLastResponseAt] = useState<string | null>(null);
   const [progressMessage, setProgressMessage] = useState("Loading queue status from Supabase...");
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(true);
+  const [polling, setPolling] = useState(true);
   const [recipientLog, setRecipientLog] = useState<RecipientLogRow[]>([]);
 
-  const refresh = useCallback(async () => {
+  const request = useRef<Promise<QueueSnapshot> | null>(null);
+
+  // One request at a time: a slow answer must never stack up more questions.
+  const refresh = useCallback((options: { recount?: boolean; log?: boolean } = {}) => {
+    if (request.current) return request.current;
     const params = new URLSearchParams();
     if (scopedEmailId) params.set("emailId", scopedEmailId);
-    params.set("refresh", Date.now().toString());
-    setProgressMessage(
-      scopedEmailId
-        ? "Refreshing this campaign's queue snapshot..."
-        : "Refreshing the global queue snapshot...",
-    );
-
-    const response = await fetch(`/api/email/send-monitor?${params.toString()}`, {
-      method: "GET",
-      cache: "no-store",
-    });
-    const next = await readJson<QueueSnapshot>(response);
-    setRecipientLog(scopedEmailId ? next.recipientLog ?? [] : []);
-    setSnapshot(next);
-    setLastResponseAt(next.generatedAt);
-    setProgressMessage("Queue snapshot loaded.");
-    return next;
+    if (options.recount) params.set("recount", "1");
+    if (options.log && scopedEmailId) params.set("log", "1");
+    setPending(true);
+    setProgressMessage(options.recount ? "Counting the queue again..." : "Refreshing status...");
+    const run = (async () => {
+      try {
+        const next = await readJson<QueueSnapshot>(
+          await fetch(`/api/email/send-monitor?${params.toString()}`, { cache: "no-store", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+        );
+        if (next.recipientLog) setRecipientLog(next.recipientLog);
+        setSnapshot(next);
+        setLastResponseAt(next.generatedAt);
+        setError(null);
+        return next;
+      } catch (err) {
+        setError(err instanceof Error ? (err.name === "TimeoutError" ? "No answer from the server yet. Retrying less often." : err.message) : "Unable to load queue status.");
+        throw err;
+      } finally {
+        request.current = null;
+        setPending(false);
+      }
+    })();
+    request.current = run;
+    return run;
   }, [scopedEmailId]);
 
+  // Each check is scheduled only after the previous one answered. The interval
+  // follows the campaign: quick while sending, slow while waiting, none once it
+  // is finished or while the tab is hidden, and longer after every failure.
   useEffect(() => {
-    startTransition(async () => {
-      try {
-        await refresh();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Unable to load queue status.");
-      }
-    });
-  }, [refresh]);
+    let stopped = false;
+    let timer: number | undefined;
+    let failures = 0;
+    let dueAt = 0;
+    let first = true;
 
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      startTransition(async () => {
-        try {
-          await refresh();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Unable to refresh queue status.");
-        }
-      });
-    }, POLL_MS);
-    return () => window.clearInterval(interval);
+    const schedule = (ms: number | null) => {
+      setPolling(ms !== null);
+      dueAt = ms === null ? Infinity : Date.now() + ms;
+      if (ms !== null && !document.hidden) timer = window.setTimeout(tick, ms);
+    };
+    const tick = async () => {
+      let state: string | null = null;
+      try {
+        const next = await refresh({ log: first });
+        first = false;
+        failures = 0;
+        state = next.emailId ? next.autopilot?.state ?? null : next.autopilotQueue?.length ? "waiting" : null;
+      } catch {
+        failures += 1;
+      }
+      if (!stopped) schedule(nextPollMs(state, failures));
+    };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden && Number.isFinite(dueAt) && !request.current) timer = window.setTimeout(tick, Math.max(0, dueAt - Date.now()));
+    };
+
+    timer = window.setTimeout(tick, 0);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refresh]);
 
   const total = snapshot?.total ?? 0;
@@ -176,6 +209,14 @@ export function MonitorClient({ emailId, notice }: Props) {
             Sending runs in the cloud. This page only watches — close it any time.
           </p>
         </div>
+        <button
+          type="button"
+          disabled={isWorking}
+          onClick={() => void refresh({ recount: true, log: true }).catch(() => undefined)}
+          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          Recount now
+        </button>
       </header>
 
       {notice && (
@@ -225,7 +266,7 @@ export function MonitorClient({ emailId, notice }: Props) {
           {error}
         </div>
       )}
-      {(isWorking || !snapshot) && (
+      {!snapshot && isWorking && (
         <ProgressStatus
           title={progressMessage}
           detail={
@@ -240,6 +281,13 @@ export function MonitorClient({ emailId, notice }: Props) {
           <DataFreshness timestamp={snapshot?.generatedAt} loading={isWorking} />
         </div>
         {snapshot?.statusDetail && <p className="mt-1 text-sm">{snapshot.statusDetail}</p>}
+        {snapshot?.countedAt && (
+          <p className="mt-1 text-xs opacity-75">
+            Recipient counts as of {formatTimestamp(snapshot.countedAt)} UTC
+            {snapshot.countsStale ? " (the database is slow, so these are the last good numbers)" : ""}.
+            {polling ? "" : " Nothing is sending, so this page has stopped checking."}
+          </p>
+        )}
       </div>
 
       <div className="space-y-3">
@@ -332,7 +380,7 @@ export function MonitorClient({ emailId, notice }: Props) {
         <div className="rounded-lg border border-slate-200">
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <p className="text-sm font-semibold text-slate-900">Recipient send log (latest first)</p>
-            <p className="text-xs text-slate-500">Latest 50 status changes.</p>
+            <p className="text-xs text-slate-500">Latest 50 status changes when loaded. Press Recount now to update.</p>
           </div>
           <div className="max-h-[420px] overflow-auto">
             <table className="min-w-[680px] w-full divide-y divide-slate-200 text-sm">

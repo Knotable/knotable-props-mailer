@@ -4,6 +4,11 @@
  * Returns a live snapshot of the queue plus the cloud autopilot's status for
  * the monitor page. Read-only: closing the page never affects sending.
  *
+ * An ordinary poll costs a few primary-key reads. Queue counts come from the
+ * worker's own record or a shared stored count (src/lib/queueSnapshot.ts);
+ * `recount=1` (the page's Recount button) takes a new one, at most once a
+ * minute. `log=1` adds the latest 50 recipients.
+ *
  * POST /api/email/send-monitor
  *
  * The former browser-triggered worker is intentionally disabled. Browser
@@ -17,10 +22,11 @@
 import { NextResponse } from "next/server";
 import { requireCanSendAuthContext, requireServerAuthContext } from "@/lib/authAccess";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
-import { QUOTA_WINDOW_HOURS, getMailerRuntimeLimits, todayUTC } from "@/lib/dailyQuota";
+import { QUOTA_WINDOW_HOURS, todayUTC } from "@/lib/dailyQuota";
 import { parseUuid } from "@/lib/ids";
 import { effectiveSesSendRate } from "@/lib/queueWorker";
-import { describeAutopilot, getAutopilotRecord, isActiveAutopilot, listActiveAutopilotRecords } from "@/lib/sendAutopilot";
+import { DatabaseSlowError, READ_TIMEOUT_MS, getAccountUsage, getActiveQueue, getCampaignCounts, readAutopilotRecords, withTimeout } from "@/lib/queueSnapshot";
+import { describeAutopilot, isActiveAutopilot } from "@/lib/sendAutopilot";
 
 export const dynamic = "force-dynamic";
 
@@ -72,26 +78,22 @@ function errorMessage(error: unknown, fallback: string) {
   }
 }
 
-async function buildMonitorSnapshot(emailId?: string) {
+async function buildMonitorSnapshot(emailId: string | undefined, { force, withLog }: { force: boolean; withLog: boolean }) {
   const supabase = getSupabaseAdmin();
   const today = todayUTC();
   const now = new Date();
-  const nowIso = now.toISOString();
 
   if (!emailId) {
-    const [runtime, { data: activeRows, error: activeError }, autopilotQueue] = await Promise.all([
-      getMailerRuntimeLimits(null, now),
-      supabase.rpc("get_global_active_queue_summary", { p_now: nowIso }),
-      listActiveAutopilotRecords(),
+    const [usage, active, records] = await Promise.all([
+      getAccountUsage({ force }),
+      getActiveQueue({ force }),
+      readAutopilotRecords(),
     ]);
-    if (activeError) throw activeError;
-    const active = activeRows?.[0];
-    const quota = runtime.quota;
-    const sentLast7Days = runtime.sentLast7Days;
-    const sesMaxSendRatePerSecond = runtime.sesMaxSendRatePerSecond;
-    const pendingDue = Number(active?.pending_due ?? 0);
-    const pendingHeld = Number(active?.pending_held ?? 0);
-    const processing = Number(active?.processing ?? 0);
+    const autopilotQueue = records
+      .filter((record) => isActiveAutopilot(record))
+      .sort((a, b) => a.approvedAt.localeCompare(b.approvedAt));
+    const { quota, sentLast7Days, sesMaxSendRatePerSecond } = usage.value;
+    const { pendingDue, pendingHeld, processing } = active.value;
     const effectiveSendRatePerSecond = effectiveSesSendRate(sesMaxSendRatePerSecond);
 
     const pending = pendingDue + pendingHeld;
@@ -99,6 +101,8 @@ async function buildMonitorSnapshot(emailId?: string) {
     return {
       ok: true,
       generatedAt: new Date().toISOString(),
+      countedAt: active.at,
+      countsStale: Boolean(active.stale),
       emailId: null,
       subject: null,
       emailStatus: null,
@@ -136,7 +140,6 @@ async function buildMonitorSnapshot(emailId?: string) {
       failed: 0,
       dead: 0,
       canceled: 0,
-      recipientLog: [],
       autopilot: null,
       autopilotView: null,
       autopilotQueue: autopilotQueue.map((record) => ({
@@ -149,55 +152,62 @@ async function buildMonitorSnapshot(emailId?: string) {
     };
   }
 
-  const [
-    runtime,
-    { data: summaryRows, error: summaryError },
-    { data: emailData, error: emailError },
-    { data: oldestProcessing, error: processingError },
-    autopilot,
-    { data: recentRows },
-  ] =
-    await Promise.all([
-      getMailerRuntimeLimits(emailId, now),
-      supabase.rpc("get_queue_campaign_summaries", {
-        p_email_ids: [emailId],
-        p_now: nowIso,
-      }),
-      supabase.from("emails").select("subject, status").eq("id", emailId).maybeSingle(),
-      supabase
-        .from("mail_queue")
-        .select("locked_at")
-        .eq("email_id", emailId)
-        .eq("status", "processing")
-        .order("locked_at", { ascending: true })
-        .limit(1)
-        .maybeSingle(),
-      getAutopilotRecord(emailId),
-      supabase
-        .from("mail_queue")
-        .select("payload, status, attempts, max_attempts, available_at, updated_at, last_error")
-        .eq("email_id", emailId)
-        .order("updated_at", { ascending: false })
-        .limit(50),
-    ]);
-  if (summaryError) throw summaryError;
+  const [[autopilot = null], { data: emailData, error: emailError }] = await Promise.all([
+    readAutopilotRecords(emailId),
+    withTimeout(supabase.from("emails").select("subject, status").eq("id", emailId).maybeSingle(), READ_TIMEOUT_MS),
+  ]);
   if (emailError) throw emailError;
-  if (processingError) throw processingError;
-  const counts = (summaryRows ?? []).reduce(
-    (total, row) => ({
-      pendingDue: total.pendingDue + Number(row.pending_due ?? 0),
-      pendingHeld: total.pendingHeld + Number(row.pending_held ?? 0),
-      processing: total.processing + Number(row.processing ?? 0),
-      succeeded: total.succeeded + Number(row.succeeded ?? 0),
-      failed: total.failed + Number(row.failed ?? 0),
-      dead: total.dead + Number(row.dead ?? 0),
-      canceled: total.canceled + Number(row.canceled ?? 0),
-    }),
-    { pendingDue: 0, pendingHeld: 0, processing: 0, succeeded: 0, failed: 0, dead: 0, canceled: 0 },
-  );
-  const quota = runtime.quota;
-  const sentLast7Days = runtime.sentLast7Days;
-  const sesMaxSendRatePerSecond = runtime.sesMaxSendRatePerSecond;
+  // SES's own rolling figure, recorded by the worker, beats our estimate.
+  const sesQuota = autopilot?.quota?.max24HourSend ? autopilot.quota : null;
+  const [counted, usage] = await Promise.all([
+    getCampaignCounts(emailId, autopilot, { force, emailStatus: emailData?.status ?? null }),
+    getAccountUsage(),
+  ]);
+  const counts = {
+    pendingDue: counted.value.pending_due,
+    pendingHeld: counted.value.pending_held,
+    processing: counted.value.processing,
+    succeeded: counted.value.succeeded,
+    failed: counted.value.failed,
+    dead: counted.value.dead,
+    canceled: counted.value.canceled,
+  };
+  const recentRows = withLog
+    ? (await withTimeout(
+        supabase
+          .from("mail_queue")
+          .select("payload, status, attempts, max_attempts, available_at, updated_at, last_error")
+          .eq("email_id", emailId)
+          .order("updated_at", { ascending: false })
+          .limit(50),
+        READ_TIMEOUT_MS,
+      ).catch(() => ({ data: null }))).data
+    : null;
+  // Only an unowned campaign with rows mid-send can be stalled.
+  const oldestProcessing = counts.processing > 0 && !isActiveAutopilot(autopilot)
+    ? (await withTimeout(
+        supabase
+          .from("mail_queue")
+          .select("locked_at")
+          .eq("email_id", emailId)
+          .eq("status", "processing")
+          .order("locked_at", { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+        READ_TIMEOUT_MS,
+      )).data
+    : null;
+  const quota = {
+    ...usage.value.quota,
+    ...(sesQuota
+      ? {
+          dailyCap: sesQuota.max24HourSend!,
+          rolling24hSent: sesQuota.sentLast24Hours ?? usage.value.quota.rolling24hSent,
+          remainingRolling24h: sesQuota.available ?? usage.value.quota.remainingRolling24h,
+        }
+      : {}),
+  };
+  const { sentLast7Days, sesMaxSendRatePerSecond } = usage.value;
   const pendingDue = counts.pendingDue;
   const pendingHeld = counts.pendingHeld;
   const pending = pendingDue + pendingHeld;
@@ -261,7 +271,9 @@ async function buildMonitorSnapshot(emailId?: string) {
   return {
     ok: true,
     generatedAt: new Date().toISOString(),
-    emailId: emailId ?? null,
+    countedAt: counted.at,
+    countsStale: Boolean(counted.stale),
+    emailId,
     subject,
     emailStatus,
     displayStatus,
@@ -295,7 +307,7 @@ async function buildMonitorSnapshot(emailId?: string) {
     autopilot,
     autopilotView,
     autopilotQueue: [],
-    recipientLog: ((recentRows ?? []) as Array<{
+    recipientLog: recentRows && (recentRows as Array<{
       payload: { to?: string } | null;
       status: string | null;
       attempts: number | null;
@@ -316,14 +328,17 @@ async function buildMonitorSnapshot(emailId?: string) {
 }
 
 export async function GET(request: Request) {
-  if (!(await hasReadAccess(request))) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   try {
+    if (!(await withTimeout(hasReadAccess(request), READ_TIMEOUT_MS))) {
+      return NextResponse.json({ error: "Your sign-in could not be confirmed. Sign in again if this persists." }, { status: 401 });
+    }
     const parsed = optionalEmailId(request);
     if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
-    return NextResponse.json(await buildMonitorSnapshot(parsed.emailId), {
+    const params = new URL(request.url).searchParams;
+    return NextResponse.json(await buildMonitorSnapshot(parsed.emailId, {
+      force: params.get("recount") === "1",
+      withLog: params.get("log") === "1",
+    }), {
       headers: {
         "Cache-Control": "private, no-store, no-cache, max-age=0, must-revalidate",
         Expires: "0",
@@ -333,7 +348,7 @@ export async function GET(request: Request) {
   } catch (error) {
     const message = errorMessage(error, "Unable to load queue status");
     console.error("[send-monitor] snapshot error", error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: error instanceof DatabaseSlowError ? 503 : 500 });
   }
 }
 

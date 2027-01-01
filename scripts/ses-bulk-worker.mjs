@@ -1107,6 +1107,7 @@ async function runCampaign(record) {
       nextCheckAt,
       heartbeatAt: nowIso(),
       quota: { ...quota, available, reserve: config.quotaReserve, checkedAt: nowIso() },
+      queueCounts: { ...summary, at: nowIso() },
       message: `SES rolling 24h quota is ${quota.sentLast24Hours.toLocaleString()}/${quota.max24HourSend.toLocaleString()} used. Resumes automatically as headroom frees (next check ${nextCheckAt.slice(11, 16)} UTC).`,
     });
     summaryLine(`- WAITING **${email.subject}** waiting for SES quota (${quota.sentLast24Hours}/${quota.max24HourSend})`);
@@ -1137,6 +1138,7 @@ async function runCampaign(record) {
   const runStartedAt = Date.now();
   let accepted = 0;
   let failed = 0;
+  let canceledRows = 0;
   let ambiguous = 0;
   let lastHeartbeat = 0;
   let lastQuotaRefresh = Date.now();
@@ -1152,6 +1154,18 @@ async function runCampaign(record) {
   let sentSinceBaseline = 0;
   let canaryPending = false;
   let deliverability = null;
+
+  // Carried forward from the count taken at the start of the run, so the
+  // Monitor can show live numbers without counting the queue itself.
+  const liveCounts = () => ({
+    ...summary,
+    pending_due: 0,
+    pending_held: Math.max(0, remainingAtStart - accepted - failed),
+    succeeded: summary.succeeded + accepted,
+    dead: summary.dead + failed - canceledRows,
+    canceled: summary.canceled + canceledRows,
+    at: nowIso(),
+  });
 
   const heartbeat = async (extra = {}) => {
     lastHeartbeat = Date.now();
@@ -1186,6 +1200,7 @@ async function runCampaign(record) {
         backoffMs: backoff.currentPauseMs,
       },
       quota: { ...quota, available, reserve: config.quotaReserve, checkedAt: new Date(lastQuotaRefresh).toISOString() },
+      queueCounts: liveCounts(),
       ...(deliverability ? { deliverability } : {}),
       canary: canaryPending ? { recipients: config.canaryRecipients, sent: sentSinceBaseline } : null,
       message: `Sending at ${measuredRate.toFixed(1)}/s. ${etaMessage}`,
@@ -1338,6 +1353,7 @@ async function runCampaign(record) {
     accepted += claimAccepted;
     sentSinceBaseline += claimAccepted;
     failed += claimFailed;
+    canceledRows += results.filter((result) => result.outcome === "canceled").length;
     available -= claimAccepted;
     console.log(`claim=${claim.items.length} accepted=${claimAccepted} failed=${claimFailed} total_accepted=${accepted}`);
 
@@ -1397,6 +1413,7 @@ async function runCampaign(record) {
       state: "waiting_quota",
       heartbeatAt: nowIso(),
       nextCheckAt,
+      queueCounts: summary ? { ...summary, at: nowIso() } : liveCounts(),
       ...(notice ? { lastQuotaNoticeAt: nowIso() } : {}),
       message: `Paused for SES rolling quota after ${accepted.toLocaleString()} accepted this run${unsent !== null ? `; ${unsent.toLocaleString()} still to send` : ""}. Resumes automatically (next check ${nextCheckAt.slice(11, 16)} UTC).`,
     });
@@ -1414,6 +1431,7 @@ async function runCampaign(record) {
       state: "approved",
       heartbeatAt: nowIso(),
       nextCheckAt: null,
+      queueCounts: liveCounts(),
       message: `Runner time budget reached after ${accepted.toLocaleString()} accepted; the next scheduled run continues automatically.`,
     });
     return "deadline";
@@ -1425,6 +1443,7 @@ async function runCampaign(record) {
   await patchRecord(record, {
     state: "waiting_retry",
     heartbeatAt: nowIso(),
+    queueCounts: liveCounts(),
     nextCheckAt: retryAt ?? new Date(Date.now() + 5 * 60_000).toISOString(),
     message: "Some recipients hit a transient SES error and are scheduled for an automatic retry.",
   });
