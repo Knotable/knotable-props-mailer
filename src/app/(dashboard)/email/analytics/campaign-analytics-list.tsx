@@ -134,6 +134,8 @@ export function CampaignAnalyticsList({ campaigns }: { campaigns: CampaignAnalyt
   useEffect(() => {
     enqueueStale();
     const timer = window.setInterval(() => {
+      // A tab left open overnight must not keep refreshing analytics.
+      if (document.hidden) return;
       setNow(Date.now());
       enqueueStale();
     }, 60_000);

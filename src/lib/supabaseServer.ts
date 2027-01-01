@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
+import { guardedFetch } from "@/lib/guardedFetch";
 
 export const createServerSupabaseClient = async () => {
   const cookieStore = await cookies();
@@ -11,6 +12,7 @@ export const createServerSupabaseClient = async () => {
   }
 
   return createServerClient(supabaseUrl, supabaseAnonKey, {
+    global: { fetch: guardedFetch },
     cookies: {
       get(name) {
         return cookieStore.get(name)?.value;

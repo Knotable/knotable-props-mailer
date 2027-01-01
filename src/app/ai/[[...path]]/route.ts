@@ -4,6 +4,7 @@
 // POST /ai/do/<action> (see src/lib/ai/actions.ts).
 import { NextResponse } from "next/server";
 import { getServerAuthContext } from "@/lib/authAccess";
+import { getListCounts } from "@/lib/queueSnapshot";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { getMailerRuntimeLimits } from "@/lib/dailyQuota";
 import { describeAutopilot, estimateSendDuration, getAutopilotRecord, getAutopilotRecords, isActiveAutopilot, listActiveAutopilotRecords } from "@/lib/sendAutopilot";
@@ -76,7 +77,7 @@ function indexView(auth: Auth): View {
 <h2 id="rules">Rules</h2>
 <ul>
 <li>Nothing is sent to a list until <code>send</code> approves the exact unsent count. Content changes after approval block the send.</li>
-<li>Autopilot sends ~13/s within the SES 24h quota, pauses automatically on bounce/complaint spikes, and emails the operator.</li>
+<li>Autopilot sends ~8/s within the SES 24h quota, pauses automatically on bounce/complaint spikes, and emails the operator.</li>
 <li>Subjects containing draft/test/placeholder/TBD words are refused for sending.</li>
 <li>Never use Gmail or any other channel to send campaign email; only these actions.</li>
 <li>User/permission admin and account settings remain human-only: /users and /account.</li>
@@ -348,10 +349,8 @@ async function listsView(returnTo: string): Promise<View> {
   const admin = getSupabaseAdmin();
   const { data, error } = await admin.from("lists").select("id, name, address, description, access_level").order("name");
   if (error) throw error;
-  const lists = await Promise.all((data ?? []).map(async (list) => {
-    const { count } = await admin.from("list_members").select("id", { count: "exact", head: true }).eq("list_id", list.id).eq("status", "active");
-    return { ...list, activeMembers: count ?? 0 };
-  }));
+  const counts = await getListCounts();
+  const lists = (data ?? []).map((list) => ({ ...list, activeMembers: counts.get(list.id)?.active ?? 0 }));
   const action = spec("list_upsert");
   return {
     title: "Lists",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { slimSesEvent } from "./sesEventSlim";
+import { isSoftBounce, slimSesEvent } from "./sesEventSlim";
 
 const headers = Array.from({ length: 20 }, (_, i) => ({ name: `X-Header-${i}`, value: "v".repeat(200) }));
 
@@ -54,5 +54,13 @@ describe("slimSesEvent", () => {
     const original = sesEvent("Delivery", { delivery: { timestamp: "t", recipients: ["person@example.com"], smtpResponse: "250 ok" } });
     const slim = slimSesEvent(original);
     expect(JSON.stringify(slim).length).toBeLessThan(JSON.stringify(original).length / 5);
+  });
+});
+
+describe("isSoftBounce", () => {
+  it("is true only for transient bounces, never for anything that must suppress", () => {
+    expect(isSoftBounce({ eventType: "Bounce", bounce: { bounceType: "Transient" } })).toBe(true);
+    for (const bounceType of ["Permanent", "Undetermined", undefined]) expect(isSoftBounce({ eventType: "Bounce", bounce: { bounceType } })).toBe(false);
+    expect(isSoftBounce({ eventType: "Complaint" })).toBe(false);
   });
 });

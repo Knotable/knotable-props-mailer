@@ -33,7 +33,7 @@ on:
       max_recipients_per_second:
         description: Target SES acceptance rate (capped at 90% of the live SES rate)
         required: false
-        default: "13"
+        default: "8"
         type: string
 
 permissions:
@@ -91,7 +91,7 @@ jobs:
       APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://knotable-props-mailer.vercel.app' }}
       SES_OPERATOR_EMAIL: ${{ vars.SES_OPERATOR_EMAIL || 'a@sarva.co' }}
       SES_NOTIFY_FROM: ${{ vars.SES_NOTIFY_FROM }}
-      SES_BULK_MAX_RECIPIENTS_PER_SECOND: ${{ inputs.max_recipients_per_second || vars.SES_AUTOPILOT_RATE || '13' }}
+      SES_BULK_MAX_RECIPIENTS_PER_SECOND: ${{ inputs.max_recipients_per_second || vars.SES_AUTOPILOT_RATE || '8' }}
       SES_QUOTA_RESERVE: ${{ vars.SES_QUOTA_RESERVE || '500' }}
       SES_BULK_RECOVERY_PAUSE_EVERY: ${{ vars.SES_BULK_RECOVERY_PAUSE_EVERY || '0' }}
       SES_BULK_RECOVERY_PAUSE_MS: ${{ vars.SES_BULK_RECOVERY_PAUSE_MS || '0' }}
@@ -101,7 +101,7 @@ jobs:
       SES_BREAKER_MAX_COMPLAINT_RATE: ${{ vars.SES_BREAKER_MAX_COMPLAINT_RATE || '0.003' }}
       SES_SEND_WINDOW: ${{ vars.SES_SEND_WINDOW }}
       # Reclaim dead queue rows every N accepted (needs SUPABASE_DB_CONNECTION; 0 = off).
-      SES_QUEUE_VACUUM_EVERY: ${{ vars.SES_QUEUE_VACUUM_EVERY || '5000' }}
+      SES_QUEUE_VACUUM_EVERY: ${{ vars.SES_QUEUE_VACUUM_EVERY || '10000' }}
       # Fold finished, reported campaigns into the delivery ledger and delete their queue rows.
       SES_COMPACT_HISTORY: ${{ vars.SES_COMPACT_HISTORY || 'on' }}
       SES_COMPACT_AFTER_HOURS: ${{ vars.SES_COMPACT_AFTER_HOURS || '1' }}

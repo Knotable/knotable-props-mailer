@@ -23,6 +23,12 @@ export function isMissingFunction(error: { code?: string | null; message?: strin
   return MISSING_FUNCTION_CODES.has(error.code ?? "") || /could not find the function|does not exist/i.test(error.message ?? "");
 }
 
+const LEDGER_RECHECK_MS = 60 * 60_000;
+let ledgerMissingUntil = 0;
+export const forgetMissingLedger = () => {
+  ledgerMissingUntil = 0;
+};
+
 // 'flagged': the event was folded into the delivery ledger; do NOT store a
 // provider_events row. 'row': the caller must store it (no ledger row yet,
 // already-compacted campaign, evidence-bearing event type, or the migration is
@@ -32,12 +38,16 @@ export async function recordDeliveryEvent(
   event: { emailId: string | null; recipient: string | null; eventType: string },
 ): Promise<LedgerResult> {
   if (!event.emailId || !event.recipient) return "row";
+  // The ledger migration is optional. Without it every event paid for a call
+  // that could only fail (4,073 during the 2026-12-31 send).
+  if (Date.now() < ledgerMissingUntil) return "row";
   try {
     const { data, error } = await ledger(client).rpc("record_delivery_event", {
       p_email_id: event.emailId,
       p_recipient: event.recipient,
       p_event_type: event.eventType,
     });
+    if (isMissingFunction(error)) ledgerMissingUntil = Date.now() + LEDGER_RECHECK_MS;
     if (error) return "row";
     return data === "flagged" ? "flagged" : "row";
   } catch {

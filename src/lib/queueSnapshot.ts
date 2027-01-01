@@ -146,6 +146,30 @@ export async function getAccountUsage(options: { force?: boolean } = {}) {
   return shared<AccountUsage>("usage", { ttlMs: 15 * 60_000, force: options.force }, () => getMailerRuntimeLimits(null));
 }
 
+/** Members per list and status, for every list at once. Totals lag by up to 30 minutes unless a list action clears them. */
+export async function getListCounts(): Promise<Map<string, { total: number; active: number }>> {
+  const { value } = await shared<Array<[string, { total: number; active: number }]>>("list-counts", { ttlMs: 30 * 60_000 }, async () => {
+    const db = getSupabaseAdmin();
+    const { data: lists, error: listsError } = await db.from("lists").select("id");
+    if (listsError) throw listsError;
+    const { data, error } = await db.rpc("get_list_member_status_summaries", { p_list_ids: (lists ?? []).map((list) => list.id) });
+    if (error) throw error;
+    const counts = new Map<string, { total: number; active: number }>();
+    for (const row of data ?? []) {
+      const entry = counts.get(row.list_id) ?? { total: 0, active: 0 };
+      entry.total += Number(row.member_count);
+      if (row.status === "active") entry.active += Number(row.member_count);
+      counts.set(row.list_id, entry);
+    }
+    return [...counts];
+  });
+  return new Map(value);
+}
+
+export async function forgetListCounts() {
+  await getSupabaseAdmin().from("app_settings").delete().eq("key", `${SHARED_COUNT_PREFIX}list-counts`);
+}
+
 // Unlike getAutopilotRecord, a failed read throws: "no record" would otherwise
 // be shown as "nobody is sending this" during a database outage.
 export async function readAutopilotRecords(emailId?: string): Promise<AutopilotRecord[]> {

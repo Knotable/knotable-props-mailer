@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from "next/cache";
+import { forgetListCounts } from "@/lib/queueSnapshot";
 import { z } from "zod";
 import { getServerAuthContext } from "@/lib/authAccess";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
@@ -197,6 +198,7 @@ export async function upsertListAction(formData: FormData) {
     payload: { name, address },
   }).catch(console.error);
 
+  await forgetListCounts();
   revalidatePath("/lists");
 }
 
@@ -272,6 +274,7 @@ export async function importMembersAction(formData: FormData) {
     },
   }).catch(console.error);
 
+  await forgetListCounts();
   revalidatePath("/lists");
   revalidatePath(`/lists/${listId}`);
   return {
@@ -362,6 +365,7 @@ export async function suppressListMemberAction(formData: FormData) {
     },
   }).catch(console.error);
 
+  await forgetListCounts();
   revalidatePath("/lists");
   revalidatePath(`/lists/${listId}`);
 }

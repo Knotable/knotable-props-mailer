@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
+import { guardedFetch } from "@/lib/guardedFetch";
 import type { NextRequest } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { getBypassSecrets } from "@/lib/bypassSecrets";
@@ -267,6 +268,7 @@ export async function createServerAppClient() {
   };
 
   return createServerClient(supabaseUrl, supabaseAnonKey, {
+    global: { fetch: guardedFetch },
     cookies: {
       get(name) {
         return cookieStore.get(name)?.value;
@@ -304,6 +306,7 @@ async function getServerAuthContextUncached(): Promise<ServerAuthContext> {
   };
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    global: { fetch: guardedFetch },
     cookies: {
       get(name) {
         return cookieStore.get(name)?.value;

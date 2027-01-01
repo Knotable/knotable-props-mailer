@@ -36,7 +36,7 @@ async function dispatchWorker(input: z.infer<typeof dispatchSchema>, mode: "dry-
         batch_number: String(input.batchNumber),
         mode,
         confirmation: mode === "send" ? input.confirmation ?? "" : "",
-        max_recipients_per_second: process.env.SES_BULK_MAX_RECIPIENTS_PER_SECOND ?? "13",
+        max_recipients_per_second: process.env.SES_BULK_MAX_RECIPIENTS_PER_SECOND ?? "8",
       },
     }),
   });

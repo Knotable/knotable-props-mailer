@@ -386,24 +386,15 @@ export async function GET() {
   // ── 6. SNS webhook events ─────────────────────────────────────────────────
   try {
     const [
-      { count: snsCount },
-      { data: latestSnsEvent },
-      { count: recentSnsCount },
+      { data: latestSnsEvent, error: latestSnsError },
       { data: latestWebhookFailure },
     ] = await Promise.all([
-      db
-        .from("provider_events")
-        .select("id", { count: "exact", head: true }),
       db
         .from("provider_events")
         .select("received_at")
         .order("received_at", { ascending: false })
         .limit(1)
         .maybeSingle(),
-      db
-        .from("provider_events")
-        .select("id", { count: "exact", head: true })
-        .gte("received_at", new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()),
       db
         .from("error_logs")
         .select("message, created_at, payload")
@@ -412,6 +403,8 @@ export async function GET() {
         .limit(1)
         .maybeSingle(),
     ]);
+    // "No answer" is not "no events": say nothing rather than raise a false alarm.
+    if (latestSnsError) throw latestSnsError;
 
     // Delivered/opened events are flagged on the delivery ledger, not stored as
     // rows; the per-day counter table keeps them visible here.
@@ -441,19 +434,17 @@ export async function GET() {
     const latestFailureSummary = latestFailure
       ? ` Latest webhook failure: ${latestFailure.message ?? "unknown"}${latestFailureReason} at ${latestFailure.created_at ?? "unknown"}.`
       : "";
-    const totalSnsEvents = (snsCount ?? 0) + flagged.total;
-    const recentSnsEvents = (recentSnsCount ?? 0) + flagged.recent;
-    const hasSns = totalSnsEvents > 0;
-    const hasRecentSns = recentSnsEvents > 0;
+    const hasSns = Boolean(latestSnsReceivedAt);
+    const hasRecentSns = hasSns && Date.now() - Date.parse(latestSnsReceivedAt!) < 7 * 24 * 60 * 60 * 1000;
     checks.push({
       id: "sns_events",
       label: "SES → SNS webhook",
       severity: "warning",
       ok: hasRecentSns,
       message: hasRecentSns
-        ? `SNS webhook active — ${recentSnsEvents} event(s) received in the last 7 days`
+        ? `SNS webhook active — latest event at ${latestSnsReceivedAt}`
         : hasSns
-          ? `SNS webhook stale — ${totalSnsEvents} total event(s), latest at ${latestSnsReceivedAt ?? "unknown"}.${latestFailureSummary}`
+          ? `SNS webhook stale — latest event at ${latestSnsReceivedAt}.${latestFailureSummary}`
           : `No SNS events received yet. Opens, clicks, and bounces will show '—' in Analytics.${latestFailureSummary}`,
       fix: hasRecentSns
         ? undefined
