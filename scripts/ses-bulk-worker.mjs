@@ -55,6 +55,7 @@ import {
   runUrlFromEnv,
 } from "./lib/autopilot-core.mjs";
 import { buildMemberQueueRow, buildSenderCopyQueueRow, extractEmailAddress } from "./lib/queue-rows.mjs";
+import { UNSUBSCRIBE_SECRET_KEY, unsubscribeUrl } from "./lib/unsubscribe-link.mjs";
 import { similarCampaignIds } from "./lib/subject-similarity.mjs";
 import { SES_SUPPRESSION_SYNC_KEY, chunk, normalizeSuppressedAddresses, suppressionSyncDue } from "./lib/ses-suppression.mjs";
 import { fetchCampaignAggregates, freshSesStats, sesStatsDue, sesStatsKey } from "./lib/ses-aggregate.mjs";
@@ -759,7 +760,25 @@ async function earliestRetryAt(emailId) {
   return data?.available_at ?? null;
 }
 
-function buildDeliverable(email, compiled, items) {
+// Created on first use. The app reads the same row to check links.
+async function loadUnsubscribeSecret() {
+  const read = () => retry("unsubscribe secret", () => unwrap("unsubscribe secret")(
+    supabase.from("app_settings").select("value").eq("key", UNSUBSCRIBE_SECRET_KEY).limit(1),
+  ), 4);
+  const existing = (await read())?.[0]?.value;
+  if (typeof existing === "string" && existing) return existing;
+  await retry("create unsubscribe secret", () => unwrap("create unsubscribe secret")(
+    supabase.from("app_settings").upsert(
+      { key: UNSUBSCRIBE_SECRET_KEY, value: crypto.randomBytes(32).toString("base64url"), description: "Signs unsubscribe links. Changing it breaks links in emails already sent.", updated_at: nowIso() },
+      { onConflict: "key", ignoreDuplicates: true },
+    ),
+  ), 4);
+  const created = (await read())?.[0]?.value;
+  if (typeof created !== "string" || !created) throw new Error("Unsubscribe secret could not be saved.");
+  return created;
+}
+
+function buildDeliverable(email, compiled, items, unsubscribeSecret) {
   const invalid = [];
   const deliverable = [];
   for (const item of items) {
@@ -776,10 +795,12 @@ function buildDeliverable(email, compiled, items) {
         ? compiled
         : compileTemplate({ subject, html: payload.html ?? email.html, text: payload.text ?? email.text, appBaseUrl: pixelBaseUrl });
       const data = recipientData(payload, item.id);
+      const unsubscribe = unsubscribeUrl(appBaseUrl, unsubscribeSecret, payload.to);
+      data.merge.unsubscribe_url = unsubscribe;
       // Render now so one recipient with an unresolved merge tag is parked
       // alone instead of failing the whole SES batch.
       itemCompiled.replacementData(data);
-      deliverable.push({ item, payload, compiled: itemCompiled, data });
+      deliverable.push({ item, payload, compiled: itemCompiled, data, unsubscribe });
     } catch (error) {
       invalid.push({ id: item.id, outcome: "dead", ses_message_id: null, last_error: error instanceof Error ? error.message : String(error) });
     }
@@ -787,19 +808,24 @@ function buildDeliverable(email, compiled, items) {
   return { invalid, deliverable };
 }
 
-async function sendGroup(email, entries, pacer, headers) {
+async function sendGroup(email, entries, pacer) {
   const first = entries[0].compiled;
   const command = new SendBulkEmailCommand({
     FromEmailAddress: email.from_address,
     ReplyToAddresses: email.reply_to ? [email.reply_to] : undefined,
     ConfigurationSetName: configurationSet,
-    DefaultContent: { Template: { TemplateContent: first.content, TemplateData: "{}", Headers: headers } },
-    BulkEmailEntries: entries.map(({ item, payload, compiled, data }) => ({
+    DefaultContent: { Template: { TemplateContent: first.content, TemplateData: "{}" } },
+    BulkEmailEntries: entries.map(({ item, payload, compiled, data, unsubscribe }) => ({
       Destination: { ToAddresses: [payload.to] },
       ReplacementEmailContent: { ReplacementTemplate: { ReplacementTemplateData: JSON.stringify(compiled.replacementData(data)) } },
       ReplacementTags: [
         { Name: "queue_id", Value: item.id },
         { Name: "campaign_id", Value: email.id },
+      ],
+      // One-click unsubscribe (RFC 8058): Gmail and Yahoo require it for bulk mail.
+      ReplacementHeaders: [
+        { Name: "List-Unsubscribe", Value: [`<${unsubscribe}>`, ...(email.reply_to ? [`<mailto:${email.reply_to}?subject=Unsubscribe>`] : [])].join(", ") },
+        { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
       ],
     })),
   });
@@ -1134,7 +1160,7 @@ async function runCampaign(record) {
   const requestSize = Math.max(1, Math.min(50, Math.floor(rate)));
   const pacer = createPacer(rate);
   const backoff = createBackoff();
-  const headers = email.reply_to ? [{ Name: "List-Unsubscribe", Value: `<mailto:${email.reply_to}?subject=Unsubscribe>` }] : [];
+  const unsubscribeSecret = await loadUnsubscribeSecret();
   const runStartedAt = Date.now();
   let accepted = 0;
   let failed = 0;
@@ -1320,7 +1346,7 @@ async function runCampaign(record) {
     const suppressed = await findLateSuppressed(claim.items);
     const duplicates = await findSiblingDuplicates(siblings, claim.items.filter((item) => !suppressed.has(item.id)), senderAddress);
     duplicatesSkipped += duplicates.size;
-    const { invalid, deliverable } = buildDeliverable(email, compiled, claim.items.filter((item) => !suppressed.has(item.id) && !duplicates.has(item.id)));
+    const { invalid, deliverable } = buildDeliverable(email, compiled, claim.items.filter((item) => !suppressed.has(item.id) && !duplicates.has(item.id)), unsubscribeSecret);
     const results = [
       ...[...suppressed].map((id) => ({ id, outcome: "canceled", ses_message_id: null, last_error: "Canceled: recipient unsubscribed, bounced, complained, or was blocked after queueing." })),
       ...[...duplicates].map(([id, campaignId]) => ({ id, outcome: "canceled", ses_message_id: null, last_error: `Skipped: already sent a same-subject email (campaign ${campaignId}).` })),
@@ -1340,7 +1366,7 @@ async function runCampaign(record) {
           results.push(...entries.map(({ item }) => ({ id: item.id, outcome: "retry", ses_message_id: null, last_error: `Deferred: SES ${signal}` })));
           continue;
         }
-        const sent = await sendGroup(email, entries, pacer, headers);
+        const sent = await sendGroup(email, entries, pacer);
         results.push(...sent.results);
         if (sent.ambiguous) ambiguous += entries.length;
         if (sent.signal) signal = sent.signal;
