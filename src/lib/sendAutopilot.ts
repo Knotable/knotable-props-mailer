@@ -16,6 +16,18 @@ export type AutopilotState =
   | "blocked"
   | "complete";
 
+export type QueueCounts = {
+  pending_due: number;
+  pending_held: number;
+  processing: number;
+  succeeded: number;
+  failed: number;
+  dead: number;
+  canceled: number;
+  total: number;
+  at?: string;
+};
+
 export type AutopilotRecord = {
   emailId: string;
   approvalId: string;
@@ -53,6 +65,8 @@ export type AutopilotRecord = {
   };
   quota?: { max24HourSend?: number; sentLast24Hours?: number; available?: number; reserve?: number; checkedAt?: string };
   totals?: Record<string, number>;
+  // Live campaign counts kept by the worker, so pages never count the queue.
+  queueCounts?: QueueCounts;
   canaryPassed?: boolean;
   reportSentAt?: string;
   // Set once the finished campaign's queue rows were folded into the delivery

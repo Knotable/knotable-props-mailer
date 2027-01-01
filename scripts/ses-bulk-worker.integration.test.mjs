@@ -210,6 +210,7 @@ describe("SES autopilot worker (end to end against fakes)", { timeout: 90_000 },
     const waiting = recordFor(email.id);
     expect(waiting.state).toBe("waiting_quota");
     expect(waiting.message).toMatch(/40 still to send/);
+    expect(waiting.queueCounts).toMatchObject({ succeeded: 60, pending_held: 40, total: 100 });
     expect(backend.ses.notices.map((notice) => notice.Content.Simple.Subject.Data)).toEqual(["[Props Mailer] Progress: Autumn update"]);
     expect(backend.tables.emails[0].status).toBe("sending");
 
