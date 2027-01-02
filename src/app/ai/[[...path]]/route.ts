@@ -4,9 +4,8 @@
 // POST /ai/do/<action> (see src/lib/ai/actions.ts).
 import { NextResponse } from "next/server";
 import { getServerAuthContext } from "@/lib/authAccess";
-import { getListCounts } from "@/lib/queueSnapshot";
+import { getAccountUsage, getListCounts } from "@/lib/queueSnapshot";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
-import { getMailerRuntimeLimits } from "@/lib/dailyQuota";
 import { describeAutopilot, estimateSendDuration, getAutopilotRecord, getAutopilotRecords, isActiveAutopilot, listActiveAutopilotRecords } from "@/lib/sendAutopilot";
 import { ACTION_SPECS, type ActionResult } from "@/lib/ai/actions";
 import { dl, esc, form, link, page, table, type ActionSpec } from "@/lib/ai/html";
@@ -95,7 +94,7 @@ function loginView(auth: Auth, returnTo: string): View {
 }
 
 async function statusView(): Promise<View> {
-  const [runtime, autopilot] = await Promise.all([getMailerRuntimeLimits(null), listActiveAutopilotRecords()]);
+  const [{ value: runtime }, autopilot] = await Promise.all([getAccountUsage(), listActiveAutopilotRecords()]);
   const rows = autopilot.map((record) => {
     const view = describeAutopilot(record);
     return [link(`/ai/campaigns/${record.emailId}`, record.subject ?? record.emailId), esc(view?.label ?? record.state), esc(view?.detail ?? "")];
