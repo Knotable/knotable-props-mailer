@@ -58,3 +58,8 @@ export function slimSesEvent(event: Record<string, unknown>): Record<string, Jso
   }
   return slim;
 }
+
+export function isSoftBounce(sesEvent: Record<string, unknown>): boolean {
+  if (sesEvent["eventType"] !== "Bounce") return false;
+  return (sesEvent["bounce"] as Record<string, unknown> | undefined)?.["bounceType"] === "Transient";
+}

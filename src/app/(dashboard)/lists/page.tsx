@@ -1,4 +1,5 @@
 import { requireServerAuthContext } from "@/lib/authAccess";
+import { getListCounts } from "@/lib/queueSnapshot";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { upsertListAction } from "./actions";
 import { ImportMembersForm } from "./import-members-form";
@@ -14,16 +15,7 @@ export default async function ListsPage() {
 
   // Counted separately: the embedded `list_members(count)` aggregate is rejected
   // when PostgREST aggregate functions are disabled, which silently blanked this page.
-  const memberCounts = new Map<string, number>();
-  await Promise.all(
-    (lists ?? []).map(async (list) => {
-      const { count } = await supabase
-        .from("list_members")
-        .select("id", { count: "exact", head: true })
-        .eq("list_id", list.id);
-      memberCounts.set(list.id, count ?? 0);
-    }),
-  );
+  const memberCounts = await getListCounts().catch(() => null);
 
   return (
     <div className="space-y-6">
@@ -55,7 +47,7 @@ export default async function ListsPage() {
       <div className="divide-y rounded-xl border border-slate-200">
         {lists?.length ? (
           lists.map((list) => {
-            const memberCount = memberCounts.get(list.id) ?? 0;
+            const memberCount = memberCounts ? memberCounts.get(list.id)?.total ?? 0 : null;
             return (
               <div key={list.id} className="space-y-3 p-4">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -76,7 +68,7 @@ export default async function ListsPage() {
                       href={`/lists/${list.id}`}
                       className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-blue-100 hover:text-blue-700"
                     >
-                      {memberCount.toLocaleString()} member{memberCount !== 1 ? "s" : ""}
+                      {memberCount === null ? "Count unavailable" : `${memberCount.toLocaleString()} member${memberCount !== 1 ? "s" : ""}`}
                     </Link>
                     <p className="text-xs text-slate-400">
                       Updated {list.updated_at ? new Date(list.updated_at).toLocaleString() : "—"}

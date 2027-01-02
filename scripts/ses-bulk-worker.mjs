@@ -91,7 +91,7 @@ const config = {
   quotaReserve: Math.max(0, numberEnv("SES_QUOTA_RESERVE", 500)),
   staleClaimMs: Math.max(1, numberEnv("SES_STALE_CLAIM_MINUTES", 10)) * 60_000,
   quotaRecheckMs: Math.max(1, numberEnv("SES_QUOTA_RECHECK_MINUTES", 15)) * 60_000,
-  requestedRate: numberEnv("SES_BULK_MAX_RECIPIENTS_PER_SECOND", 13),
+  requestedRate: numberEnv("SES_BULK_MAX_RECIPIENTS_PER_SECOND", 8),
   claimSize: Math.max(1, Math.min(50, numberEnv("SES_BULK_CLAIM_SIZE", 50))),
   recoveryPauseEvery: Math.max(0, numberEnv("SES_BULK_RECOVERY_PAUSE_EVERY", 0)),
   recoveryPauseMs: Math.max(0, numberEnv("SES_BULK_RECOVERY_PAUSE_MS", 0)),
@@ -114,8 +114,9 @@ const config = {
   // Queue rows are rewritten twice each (claim, then finalize) and every rewrite
   // leaves a dead copy plus index entries. Measured on 200k recipients: the
   // table grows 145 MB -> 417 MB without vacuuming and 145 MB -> 174 MB with a
-  // VACUUM every 5,000 accepted. Needs SUPABASE_DB_CONNECTION; 0 disables.
-  vacuumEvery: Math.max(0, numberEnv("SES_QUEUE_VACUUM_EVERY", 5_000)),
+  // VACUUM every 5,000 accepted. Each pass reads the whole table and pushes
+  // everything else out of the small server's memory, so the default is 10,000. Needs SUPABASE_DB_CONNECTION; 0 disables.
+  vacuumEvery: Math.max(0, numberEnv("SES_QUEUE_VACUUM_EVERY", 10_000)),
   // A day-old finished campaign is folded into the delivery ledger/rollup and
   // its queue rows are deleted (see compact_campaign_history). "off" disables.
   compactEnabled: (process.env.SES_COMPACT_HISTORY ?? "on").toLowerCase() !== "off",
@@ -628,6 +629,25 @@ async function deliverabilityCounts(emailId) {
   // list and excludes them from Reputation.BounceRate, so they are counted
   // separately and removed from both the bounces and the sample. Real
   // permanent bounces still trip the breaker at the same threshold.
+  // One pass over the campaign's few stored events instead of three counts.
+  const direct = dbPool
+    ? await dbPool.query(
+        `select count(*) filter (where event_type = 'bounced' and payload->'bounce'->>'bounceType' = 'Permanent') as permanent,
+                count(*) filter (where event_type = 'bounced' and payload->'bounce'->>'bounceSubType' = 'OnAccountSuppressionList') as suppressed,
+                count(*) filter (where event_type = 'complained') as complaints
+         from public.provider_events where email_id = $1 and event_type in ('bounced', 'complained')`,
+        [emailId],
+      ).then(({ rows }) => rows[0]).catch(() => null)
+    : null;
+  if (direct) {
+    const suppressed = Number(direct.suppressed);
+    return {
+      hardBounces: Math.max(0, Number(direct.permanent) - suppressed),
+      suppressedSkips: suppressed,
+      complaints: Number(direct.complaints),
+      delivered: await deliveredCount(),
+    };
+  }
   const [permanent, suppressedSkips, complaints, delivered] = await Promise.all([
     count((query) => query.eq("event_type", "bounced").eq("payload->bounce->>bounceType", "Permanent")),
     count((query) => query.eq("event_type", "bounced").eq("payload->bounce->>bounceSubType", "OnAccountSuppressionList")),
@@ -709,6 +729,8 @@ async function loadSiblingCampaigns(email) {
   return (rows ?? []).filter((row) => ids.has(row.id));
 }
 
+let ledgerMissing = false;
+
 // Map of queue item id -> sibling campaign id that already reached that address.
 async function findSiblingDuplicates(siblings, items, senderEmail) {
   const hits = new Map();
@@ -741,11 +763,19 @@ async function findSiblingDuplicates(siblings, items, senderEmail) {
     mark(row.payload?.to, row.email_id);
   }
   // Finished campaigns may be compacted (queue rows deleted); ask the ledger.
-  for (const sibling of siblings.filter((candidate) => candidate.status === "sent")) {
+  for (const sibling of ledgerMissing ? [] : siblings.filter((candidate) => candidate.status === "sent")) {
     const pending = [...byAddress.keys()].filter((address) => byAddress.get(address).some((id) => !hits.has(id)));
     if (!pending.length) break;
     const { data, error } = await supabase.rpc("delivery_accepted_among", { p_email_id: sibling.id, p_recipients: pending });
-    if (error) continue;
+    if (error) {
+      // The ledger migration is optional; without it this cannot succeed, so
+      // do not ask again for every batch of this run.
+      if (["42883", "PGRST202"].includes(error.code)) {
+        ledgerMissing = true;
+        break;
+      }
+      continue;
+    }
     for (const item of Array.isArray(data) ? data : []) {
       const address = item && typeof item === "object" ? Object.values(item)[0] : item;
       if (typeof address === "string") mark(address, sibling.id);
@@ -1343,9 +1373,11 @@ async function runCampaign(record) {
       break;
     }
     racedClaims = 0;
+    const lookupsStarted = Date.now();
     const suppressed = await findLateSuppressed(claim.items);
     const duplicates = await findSiblingDuplicates(siblings, claim.items.filter((item) => !suppressed.has(item.id)), senderAddress);
     duplicatesSkipped += duplicates.size;
+    const lookupsMs = Date.now() - lookupsStarted;
     const { invalid, deliverable } = buildDeliverable(email, compiled, claim.items.filter((item) => !suppressed.has(item.id) && !duplicates.has(item.id)), unsubscribeSecret);
     const results = [
       ...[...suppressed].map((id) => ({ id, outcome: "canceled", ses_message_id: null, last_error: "Canceled: recipient unsubscribed, bounced, complained, or was blocked after queueing." })),
@@ -1401,7 +1433,7 @@ async function runCampaign(record) {
       pacer.reset();
     }
 
-    let pauseMs = backoff.observe({ latencyMs: Math.max(claim.latencyMs, saved.latencyMs), retried: claim.retried || saved.retried });
+    let pauseMs = backoff.observe({ latencyMs: Math.max(claim.latencyMs, lookupsMs, saved.latencyMs), retried: claim.retried || saved.retried });
     if (signal === "throttle") pauseMs = Math.max(pauseMs, 5_000);
     if (config.recoveryPauseEvery > 0 && config.recoveryPauseMs > 0 && accepted >= nextRecoveryPauseAt) {
       pauseMs = Math.max(pauseMs, config.recoveryPauseMs);

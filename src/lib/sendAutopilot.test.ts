@@ -50,8 +50,8 @@ describe("send scheduling and estimates", () => {
 
   it("estimates minutes for one quota window and windows beyond it", () => {
     expect(estimateSendDuration(0)).toBeNull();
-    expect(estimateSendDuration(12_337)).toBe("~16 min");
-    expect(estimateSendDuration(60_000)).toBe("~1h 17m");
+    expect(estimateSendDuration(12_337)).toBe("~26 min");
+    expect(estimateSendDuration(60_000)).toBe("~2h 5m");
     expect(estimateSendDuration(184_983)).toMatch(/^~3 quota windows/);
   });
 });

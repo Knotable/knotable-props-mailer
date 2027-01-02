@@ -265,8 +265,8 @@ export function formatUtc(iso: string) {
 }
 
 // SES caps the account at 15/s and 65,400 per rolling 24h; autopilot runs at
-// ~13/s and keeps a 500-recipient reserve.
-export function estimateSendDuration(recipients: number, { ratePerSecond = 13, dailyCap = 65_400, reserve = 500 } = {}) {
+// ~8/s (gentler on the database) and keeps a 500-recipient reserve.
+export function estimateSendDuration(recipients: number, { ratePerSecond = 8, dailyCap = 65_400, reserve = 500 } = {}) {
   if (recipients <= 0) return null;
   const perWindow = Math.max(1, dailyCap - reserve);
   if (recipients > perWindow) {

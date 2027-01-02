@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { guardedFetch } from "@/lib/guardedFetch";
 import { requestHasBypassAccess } from "@/lib/authAccessEdge";
 import { POST_LOGIN_RETURN_COOKIE, POST_LOGIN_RETURN_MAX_AGE_S, safeReturnPath } from "@/lib/postLoginReturn";
 
@@ -23,6 +24,7 @@ export async function proxy(request: NextRequest) {
   }
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    global: { fetch: guardedFetch },
     cookies: {
       get(name) {
         return request.cookies.get(name)?.value;
@@ -40,7 +42,17 @@ export async function proxy(request: NextRequest) {
 
   const {
     data: { user },
+    error,
   } = await supabase.auth.getUser();
+
+  // A database that cannot answer is not a signed-out user: sending people to
+  // the login page during an outage only adds sign-in attempts to the load.
+  if (!user && error && (error.status === undefined || error.status === 0 || error.status >= 500) && error.name === "AuthRetryableFetchError") {
+    return new NextResponse("The database is not responding right now. Sending continues on its own; try this page again in a minute.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Retry-After": "60", "Cache-Control": "no-store" },
+    });
+  }
 
   if (!user?.email) {
     const loginUrl = request.nextUrl.clone();

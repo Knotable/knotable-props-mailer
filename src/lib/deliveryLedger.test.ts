@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { findAcceptedRecipients, firstTagUuid, isMissingFunction, markDeliveryAccepted, recordDeliveryEvent, type LedgerClient } from "./deliveryLedger";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { findAcceptedRecipients, firstTagUuid, forgetMissingLedger, isMissingFunction, markDeliveryAccepted, recordDeliveryEvent, type LedgerClient } from "./deliveryLedger";
 
 const EMAIL = "11111111-1111-4111-8111-111111111111";
 
@@ -13,6 +13,14 @@ function client(result: { data?: unknown; error?: { code?: string; message?: str
 }
 
 describe("recordDeliveryEvent", () => {
+  beforeEach(forgetMissingLedger);
+
+  it("stops asking once the ledger is known to be missing", async () => {
+    const c = client({ error: { code: "PGRST202", message: "Could not find the function" } });
+    for (let i = 0; i < 20; i += 1) await recordDeliveryEvent(c, { emailId: EMAIL, recipient: "a@b.co", eventType: "bounced" });
+    expect(c.rpc).toHaveBeenCalledTimes(1);
+  });
+
   it("reports flagged only when the database folded the event into the ledger", async () => {
     const c = client({ data: "flagged" });
     expect(await recordDeliveryEvent(c, { emailId: EMAIL, recipient: "a@b.co", eventType: "delivered" })).toBe("flagged");

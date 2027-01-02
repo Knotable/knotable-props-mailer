@@ -23,7 +23,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { logError } from "@/lib/logger";
 import { checkRateLimitSync } from "@/lib/rateLimit";
-import { slimSesEvent } from "@/lib/sesEventSlim";
+import { isSoftBounce, slimSesEvent } from "@/lib/sesEventSlim";
 import { firstTagUuid, markDeliveryAccepted, recordDeliveryEvent } from "@/lib/deliveryLedger";
 
 // ── SNS message signature verification ────────────────────────────────────────
@@ -300,6 +300,15 @@ export async function POST(request: Request) {
   // metrics polled by the worker, so a large send costs no per-email writes.
   if (!storedSesEventTypes().has(sesEventType)) {
     return NextResponse.json({ ok: true, action: "aggregate_only" });
+  }
+
+  // Soft bounces (full mailbox, server busy) change nothing: only permanent
+  // bounces unsubscribe anyone or count toward the circuit breaker, and SES
+  // keeps the totals. They are most of the stored volume, and SES gives up on
+  // them 14 hours after the send, all at once, which took the database down on
+  // 2027-01-01.
+  if (isSoftBounce(sesEvent) && process.env.SES_WEBHOOK_STORE_SOFT_BOUNCES !== "on") {
+    return NextResponse.json({ ok: true, action: "soft_bounce_not_stored" });
   }
 
   const eventType = SES_EVENT_MAP[sesEventType] ?? sesEventType.toLowerCase();
